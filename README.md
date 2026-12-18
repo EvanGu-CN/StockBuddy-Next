@@ -21,6 +21,46 @@ Python 纯 AI 服务 (services/ai-engine, Python 3.12 + FastAPI + aiokafka, :809
   └── AI 估值与 Agent：两阶段估值、5 工具白名单受控 Agent、真实 Token 采集、离线 Eval
 ```
 
+## 功能一览
+
+> 以下截图均来自本地全栈实时运行与内置示例数据集（页面标注 `【示例数据】` 的记录仅作功能演示）。
+
+### 1. 工作台与市场观察
+
+| 工作台总览（执行信号 / 任务 / 成果 / 持仓） | 市场观察（指数快照 / 估值分位 / 广度 / 行业） |
+| --- | --- |
+| ![工作台总览](docs/screenshots/showcase-workbench.png) | ![市场观察](docs/screenshots/showcase-market.png) |
+
+### 2. A/H 自选股、1~5 档执行计划与持仓账本
+
+| A/H 自选与 1~5 档（含休眠档） | K 线叠加买卖档位与 AI 估值线 |
+| --- | --- |
+| ![自选与计划](docs/screenshots/showcase-watchlist.png) | ![K 线与档位叠加](docs/screenshots/showcase-watchlist-kline.png) |
+
+| 公司上下文抽屉（财报 / RAG / A-H 溢价） | 我的持仓（CNY/HKD 独立账本与盈亏） |
+| --- | --- |
+| ![公司上下文抽屉](docs/screenshots/showcase-company-drawer.png) | ![我的持仓](docs/screenshots/showcase-portfolio.png) |
+
+### 3. 两阶段 AI 估值、金融 RAG 与多 Agent 投研
+
+| AI 估值报告（三情景复算 / 证据链 / 工具调用记录） | 金融垂直 RAG（PDF 切片 / 混合检索 / 重排与跨期冲突） |
+| --- | --- |
+| ![AI 估值与证据链](docs/screenshots/showcase-valuation.png) | ![金融 RAG 混合检索](docs/screenshots/showcase-rag-research.png) |
+
+| 成果库（不可变版本 / 3+1 多 Agent 研报） | 问段永平（绑定标的 RAG 流式问答） |
+| --- | --- |
+| ![成果库与结构化阅读](docs/screenshots/showcase-research-library.png) | ![问段永平](docs/screenshots/showcase-ask-dyp.png) |
+
+### 4. 任务治理、安全防护与质量评测
+
+| 任务中心（全链路 Trace / Token / 拒答归因与幂等退款） | 30 股离线质量评测基线 |
+| --- | --- |
+| ![任务中心详情](docs/screenshots/showcase-tasks.png) | ![离线质量评测基线](docs/screenshots/showcase-eval.png) |
+
+| 安全防护演练（注入隔离 / BYOK / HMAC / 输出清洗） | 账号积分、BYOK 密钥与偏好设置 |
+| --- | --- |
+| ![安全防护演练](docs/screenshots/showcase-security.png) | ![账号与设置](docs/screenshots/showcase-settings.png) |
+
 ## 文档导航
 
 - 全局架构与表设计：[StockBuddy-Next-全新架构开发设计文档.md](StockBuddy-Next-全新架构开发设计文档.md)

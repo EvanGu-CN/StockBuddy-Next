@@ -32,7 +32,7 @@ class FlywayMigrationTest {
                 .load()
                 .migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(23);
+        assertThat(result.migrationsExecuted).isEqualTo(24);
 
         Set<String> tables = new HashSet<>();
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
