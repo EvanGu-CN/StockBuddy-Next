@@ -32,6 +32,10 @@ SHANGHAI = timezone(timedelta(hours=8))
 EASTMONEY_INDEX_ENDPOINT = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 ALLOWED_HOSTS = frozenset({"push2.eastmoney.com"})
 
+TENCENT_INDEX_ENDPOINT = "https://qt.gtimg.cn/q="
+TENCENT_INDEX_HOST = "qt.gtimg.cn"
+TENCENT_SOURCE = "TENCENT"
+
 DEFAULT_TIMEOUT_SECONDS = 3.0
 MAX_ATTEMPTS = 2
 RETRY_BACKOFF_SECONDS = 0.4
@@ -41,6 +45,20 @@ SOURCE = "EASTMONEY"
 REGION_CN = "CN"
 REGION_HK = "HK"
 REGION_US = "US"
+
+TENCENT_INDEX_SYMBOLS: dict[str, str] = {
+    "000001": "sh000001",
+    "399001": "sz399001",
+    "399006": "sz399006",
+    "000300": "sh000300",
+    "000016": "sh000016",
+    "000905": "sh000905",
+    "000852": "sh000852",
+    "HSI": "r_hkHSI",
+    "DJIA": "us.DJI",
+    "NDX": "usNDX",
+    "SPX": "us.INX",
+}
 
 # fltt=2 makes eastmoney return already-formatted decimals, so no 10^n scaling.
 INDEX_FIELDS = (
@@ -259,3 +277,213 @@ def _decimal(value: Any) -> Decimal | None:
     except InvalidOperation:
         return None
     return number if number.is_finite() else None
+
+
+def _ensure_host(url: str, allowed: frozenset[str]) -> None:
+    host = urlparse(url).hostname or ""
+    if host not in allowed:
+        raise ValueError(f"index quote url host not allowed: {host}")
+
+
+def _parse_tencent_time(raw: str, region: str) -> str | None:
+    text = (raw or "").strip()
+    if not text or text in _MISSING_TOKENS:
+        return None
+    if region == REGION_CN:
+        digits = "".join(ch for ch in text if ch.isdigit())
+        if len(digits) == 14:
+            try:
+                return datetime.strptime(digits, "%Y%m%d%H%M%S").replace(tzinfo=SHANGHAI).isoformat(timespec="seconds")
+            except ValueError:
+                return None
+    if region == REGION_HK:
+        for fmt in ("%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(text, fmt).replace(tzinfo=SHANGHAI).isoformat(timespec="seconds")
+            except ValueError:
+                continue
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).isoformat(timespec="seconds")
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_tencent_turnover(fields: list[str], region: str) -> str | None:
+    if region == REGION_US:
+        return None
+    if region == REGION_CN and len(fields) > 35 and "/" in fields[35]:
+        parts = fields[35].split("/")
+        if len(parts) >= 3:
+            yuan = _decimal(parts[2])
+            if yuan is not None and yuan > 0:
+                return format(yuan, "f")
+    if len(fields) > 37:
+        wan = _decimal(fields[37])
+        if wan is not None and wan >= 0:
+            return format(wan * Decimal("10000"), "f")
+    return None
+
+
+def parse_tencent_index_payload(text: str) -> dict[str, dict[str, Any]]:
+    """Parse ``qt.gtimg.cn`` index response lines keyed by symbol (e.g. ``sh000001``)."""
+    rows: dict[str, dict[str, Any]] = {}
+    for raw_line in (text or "").splitlines():
+        for token in raw_line.split(";"):
+            token = token.strip()
+            if "=" not in token:
+                continue
+            sym_part, _, body = token.partition("=")
+            symbol = sym_part.strip()
+            if symbol.startswith("v_"):
+                symbol = symbol[2:]
+            payload = body.strip().strip('"')
+            if not payload:
+                continue
+            fields = payload.split("~")
+            if len(fields) < 35:
+                continue
+            rows[symbol] = {
+                "name": (fields[1] or "").strip() or None,
+                "last": fields[3],
+                "prevClose": fields[4],
+                "open": fields[5],
+                "time": fields[30] if len(fields) > 30 else "",
+                "change": fields[31] if len(fields) > 31 else "",
+                "changePct": fields[32] if len(fields) > 32 else "",
+                "high": fields[33] if len(fields) > 33 else "",
+                "low": fields[34] if len(fields) > 34 else "",
+                "fields": fields,
+            }
+    return rows
+
+
+class TencentIndexProvider:
+    """Primary batch index snapshot reader via Tencent ``qt.gtimg.cn``."""
+
+    def __init__(self, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+                 http_get: Callable[[str], Awaitable[str]] | None = None,
+                 clock: Callable[[], datetime] | None = None,
+                 sleep: Callable[[float], Awaitable[None]] | None = None) -> None:
+        self._timeout = timeout_seconds
+        self.http_get = http_get
+        self._clock = clock or (lambda: datetime.now(tz=SHANGHAI))
+        self._sleep = sleep or asyncio.sleep
+
+    async def fetch(self, codes: Iterable[str] | None = None) -> dict[str, Any]:
+        selected = [to_index_code(code) for code in (codes or INDEX_WHITELIST)]
+        now = self._clock()
+        symbols = [TENCENT_INDEX_SYMBOLS[c] for c in selected]
+        url = TENCENT_INDEX_ENDPOINT + ",".join(symbols)
+        try:
+            text = await self._get_text(url)
+        except Exception as exc:
+            logger.warning("tencent index snapshot failed: %s", exc)
+            return self._payload(selected, now, {}, "index_quote_unavailable")
+
+        rows = parse_tencent_index_payload(text)
+        has_any = any(
+            (sym := TENCENT_INDEX_SYMBOLS[c]) in rows and _num(rows[sym].get("last")) is not None
+            for c in selected
+        )
+        return self._payload(selected, now, rows, None if has_any else "index_quote_unavailable")
+
+    def _payload(self, codes: list[str], now: datetime, rows: dict[str, dict[str, Any]],
+                 error: str | None) -> dict[str, Any]:
+        items = [self._to_item(code, rows) for code in codes]
+        as_of = [item["asOf"] for item in items if item["asOf"] is not None]
+        return {
+            "source": TENCENT_SOURCE,
+            "fetchedAt": now.isoformat(timespec="seconds"),
+            "asOf": max(as_of) if as_of else None,
+            "items": items,
+            "error": error,
+        }
+
+    @staticmethod
+    def _to_item(code: str, rows: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        meta = INDEX_WHITELIST[code]
+        row = rows.get(TENCENT_INDEX_SYMBOLS[code])
+        if row is None:
+            return {"code": code, "emSecid": meta["emSecid"], "region": meta["region"],
+                    "name": meta["name"], "currency": meta["currency"],
+                    "last": None, "change": None, "changePct": None, "turnover": None,
+                    "open": None, "high": None, "low": None, "prevClose": None,
+                    "asOf": None, "error": "index_quote_not_found"}
+        last = _num(row.get("last"))
+        return {
+            "code": code,
+            "emSecid": meta["emSecid"],
+            "region": meta["region"],
+            "name": row.get("name") or meta["name"],
+            "currency": meta["currency"],
+            "last": last,
+            "change": _num(row.get("change")),
+            "changePct": _num(row.get("changePct")),
+            "turnover": _parse_tencent_turnover(row.get("fields") or [], meta["region"]),
+            "open": _num(row.get("open")),
+            "high": _num(row.get("high")),
+            "low": _num(row.get("low")),
+            "prevClose": _num(row.get("prevClose")),
+            "asOf": _parse_tencent_time(str(row.get("time") or ""), meta["region"]),
+            "error": None if last is not None else "index_quote_unavailable",
+        }
+
+    async def _get_text(self, url: str) -> str:
+        _ensure_host(url, frozenset({TENCENT_INDEX_HOST}))
+        last_error: Exception | None = None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                return await self._single_get(url)
+            except Exception as exc:
+                last_error = exc
+                logger.debug("tencent index attempt %s failed: %s", attempt, exc)
+                if attempt < MAX_ATTEMPTS:
+                    await self._sleep(RETRY_BACKOFF_SECONDS)
+        raise last_error if last_error is not None else RuntimeError("tencent index snapshot failed")
+
+    async def _single_get(self, url: str) -> str:
+        if self.http_get is not None:
+            return await self.http_get(url)
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            response = await client.get(url, headers={
+                "Referer": "https://gu.qq.com/",
+                "User-Agent": "Mozilla/5.0",
+            })
+            response.raise_for_status()
+            return response.text
+
+
+class MarketIndexAggregator:
+    """Primary -> backup index snapshot aggregator with per-code gap fill."""
+
+    def __init__(self, primary: Any, backup: Any) -> None:
+        self._primary = primary
+        self._backup = backup
+
+    async def fetch(self, codes: Iterable[str] | None = None) -> dict[str, Any]:
+        selected = [to_index_code(code) for code in (codes or INDEX_WHITELIST)]
+        primary_res = await self._primary.fetch(selected)
+        primary_items = list(primary_res.get("items") or [])
+        missing = [item["code"] for item in primary_items if item.get("last") is None]
+        if not missing:
+            return primary_res
+
+        backup_res = await self._backup.fetch(missing)
+        backup_by_code = {
+            item["code"]: item for item in (backup_res.get("items") or []) if item.get("last") is not None
+        }
+        if not backup_by_code:
+            return primary_res
+
+        merged = [backup_by_code.get(item["code"], item) for item in primary_items]
+        primary_priced = sum(1 for item in primary_items if item.get("last") is not None)
+        as_of_list = [item["asOf"] for item in merged if item.get("asOf") is not None]
+        return {
+            "source": primary_res.get("source") if primary_priced > 0 else backup_res.get("source"),
+            "fetchedAt": primary_res.get("fetchedAt") or backup_res.get("fetchedAt"),
+            "asOf": max(as_of_list) if as_of_list else None,
+            "items": merged,
+            "error": None if any(item.get("last") is not None for item in merged) else "index_quote_unavailable",
+        }

@@ -11,9 +11,14 @@ from providers.market_sectors import (
     KIND_INFLOW,
     KIND_LOSER,
     EastmoneySectorProvider,
+    MarketSectorAggregator,
+    SinaSectorProvider,
     build_sector_url,
+    build_sina_sector_url,
     ensure_sector_host,
+    ensure_sina_sector_host,
     parse_sector_payload,
+    parse_sina_sector_payload,
     to_top,
 )
 from tests.conftest import post_json
@@ -131,3 +136,59 @@ def test_route_returns_the_provider_payload(client):
 def test_route_requires_hmac(client):
     response = client.post("/internal/v1/market/sectors", json={"top": 5})
     assert response.status_code == 401
+
+
+async def test_sina_sector_provider_parses_decimal_pct_and_fails_over():
+    ensure_sina_sector_host(build_sina_sector_url(KIND_GAINER, 10))
+    with pytest.raises(ValueError):
+        ensure_sina_sector_host("https://evil.example.com/api")
+
+    async def sina_get(url: str) -> str:
+        if "asc=1" in url:
+            return json.dumps([{
+                "category": "new_ysbz", "name": "印刷包装",
+                "avg_price": "4.9635", "avg_changeratio": "-0.0172674",
+                "netamount": "-461088576.5600",
+            }])
+        if "sort=netamount" in url:
+            return json.dumps([{
+                "category": "new_dlhy", "name": "电力行业",
+                "avg_price": "8.4666", "avg_changeratio": "0.0036282",
+                "netamount": "1788897561.7100",
+            }])
+        return json.dumps([{
+            "category": "new_jtys", "name": "交通运输",
+            "avg_price": "7.2989", "avg_changeratio": "0.0158018",
+            "netamount": "291120135.3500",
+        }])
+
+    sina = SinaSectorProvider(
+        http_get=sina_get,
+        clock=lambda: datetime(2026, 12, 18, 14, 40, tzinfo=SHANGHAI),
+        sleep=_no_sleep,
+    )
+    res = await sina.fetch(5)
+
+    assert res["source"] == "SINA"
+    assert res["error"] is None
+    assert [it["kind"] for it in res["items"]] == [KIND_GAINER, KIND_LOSER, KIND_INFLOW]
+    assert res["items"][0]["code"] == "new_jtys"
+    assert res["items"][0]["changePct"] == "1.58"
+    assert res["items"][0]["marketCap"] is None
+    assert res["items"][1]["changePct"] == "-1.73"
+    assert res["items"][2]["mainNetInflow"] == "1788897561.7100"
+
+    async def broken_sina(_url: str) -> str:
+        raise RuntimeError("sina down")
+
+    agg = MarketSectorAggregator(
+        primary=SinaSectorProvider(http_get=broken_sina, sleep=_no_sleep),
+        backup=_provider(lambda _url: _async_payload(_payload(_row("BK1575", "白酒Ⅲ")))),
+    )
+    fallback_res = await agg.fetch(5)
+    assert fallback_res["source"] == "EASTMONEY"
+    assert fallback_res["items"][0]["code"] == "BK1575"
+
+
+async def _async_payload(text: str) -> str:
+    return text

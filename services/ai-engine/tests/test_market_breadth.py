@@ -14,11 +14,16 @@ from providers.market_breadth import (
     ERROR_SUSPENDED,
     ERROR_UNSORTED,
     EastmoneyBreadthProvider,
+    MarketBreadthAggregator,
+    TencentBreadthProvider,
     build_clist_url,
     build_pool_url,
+    build_tencent_rank_url,
     ensure_breadth_host,
+    ensure_tencent_breadth_host,
     parse_clist_payload,
     parse_pool_payload,
+    parse_tencent_rank_payload,
     to_trade_date,
     violates_sorted_order,
 )
@@ -200,3 +205,70 @@ def test_route_returns_the_provider_payload(client):
 
     assert response.status_code == 200
     assert response.json()["up"] == 130
+
+
+async def test_tencent_breadth_provider_counts_provable_tail_suspended_and_fails_over():
+    ensure_tencent_breadth_host(build_tencent_rank_url(1))
+    with pytest.raises(ValueError):
+        ensure_tencent_breadth_host("https://evil.example.com/api")
+
+    values = _values(up=130, flat=5, down=110, unknown=4)
+
+    async def qq_get(url: str) -> str:
+        if "getTopic" in url:
+            count = 46 if "ZTPool" in url else 10
+            return json.dumps({"data": {"tc": count, "qdate": "20261218", "pool": []}})
+        offset = int(url.split("offset=")[1].split("&")[0])
+        chunk = values[offset: offset + 100]
+        rank_list = [
+            {"zdf": "0.00", "state": "S"} if v is None else {"zdf": str(v), "state": ""}
+            for v in chunk
+        ]
+        return json.dumps({"code": 0, "data": {"total": len(values), "rank_list": rank_list}})
+
+    qq_provider = TencentBreadthProvider(
+        http_get=qq_get,
+        clock=lambda: datetime(2026, 12, 18, 14, 40, tzinfo=SHANGHAI),
+        sleep=_no_sleep,
+    )
+    res = await qq_provider.fetch("2026-12-18")
+
+    assert res["source"] == "TENCENT"
+    assert res["error"] is None
+    assert res["total"] == 249
+    assert res["up"] == 130
+    assert res["flat"] == 5
+    assert res["down"] == 110
+    assert res["unknown"] == 4
+    assert res["limitUp"] == 46
+    assert res["limitDown"] == 10
+
+    # If the whole tail page starts with None, exact suspended count is unprovable -> ERROR_SUSPENDED
+    many_susp = _values(up=10, flat=0, down=90, unknown=150)
+
+    async def qq_susp_get(url: str) -> str:
+        if "getTopic" in url:
+            return json.dumps({"data": {"tc": 1, "qdate": "20261218"}})
+        offset = int(url.split("offset=")[1].split("&")[0])
+        chunk = many_susp[offset: offset + 100]
+        rank_list = [
+            {"zdf": "0.00", "state": "S"} if v is None else {"zdf": str(v), "state": ""}
+            for v in chunk
+        ]
+        return json.dumps({"code": 0, "data": {"total": len(many_susp), "rank_list": rank_list}})
+
+    susp_res = await TencentBreadthProvider(http_get=qq_susp_get, sleep=_no_sleep).fetch("2026-12-18")
+    assert susp_res["error"] == ERROR_SUSPENDED
+    assert susp_res["down"] is None
+
+    # Aggregator falls back to Eastmoney when primary fails
+    async def broken_qq(_url: str) -> str:
+        raise RuntimeError("qq down")
+
+    agg = MarketBreadthAggregator(
+        primary=TencentBreadthProvider(http_get=broken_qq, sleep=_no_sleep),
+        backup=_provider(_make_get(_values(up=130, flat=5, down=115))),
+    )
+    fallback_res = await agg.fetch("2026-12-04")
+    assert fallback_res["source"] == "EASTMONEY"
+    assert fallback_res["up"] == 130

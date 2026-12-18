@@ -21,51 +21,159 @@ import {
   type StartupPage,
 } from '../lib/preferences'
 
+interface SearchSubOptionConfig {
+  label: string
+  defaultValue: string
+  options: Array<{ value: string; label: string }>
+}
+
 const SEARCH_PROVIDERS: Array<{
   type: SearchProviderType
+  group: 'CN' | 'GLOBAL'
   label: string
+  shortLabel: string
+  defaultName: string
   defaultBase: string
   keyPlaceholder: string
+  subOption?: SearchSubOptionConfig
 }> = [
   {
-    type: 'TAVILY',
-    label: 'Tavily（推荐·财经主题）',
-    defaultBase: 'https://api.tavily.com/search',
-    keyPlaceholder: 'tvly-...',
+    type: 'DEEPSEEK',
+    group: 'CN',
+    label: 'DeepSeek 官方搜索（推荐·国内直连）',
+    shortLabel: 'DeepSeek 搜索',
+    defaultName: 'deepseek-search',
+    defaultBase: 'https://api.deepseek.com/v1/tools/search',
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    type: 'BAIDU',
+    group: 'CN',
+    label: '百度千帆 AI 搜索',
+    shortLabel: '百度千帆',
+    defaultName: 'baidu-qianfan',
+    defaultBase: 'https://qianfan.baidubce.com/v2/ai_search/web_search',
+    keyPlaceholder: 'bce-v3/...',
+  },
+  {
+    type: 'ZHIPU',
+    group: 'CN',
+    label: '智谱 BigModel 联网搜索',
+    shortLabel: '智谱 BigModel',
+    defaultName: 'zhipu-search',
+    defaultBase: 'https://open.bigmodel.cn/api/paas/v4/web_search',
+    keyPlaceholder: 'zhipu api key...',
+    subOption: {
+      label: '智谱搜索引擎版本',
+      defaultValue: 'search_pro',
+      options: [
+        { value: 'search_pro', label: 'search_pro（高阶多引擎，推荐）' },
+        { value: 'search_std', label: 'search_std（标准版）' },
+        { value: 'search_pro_sogou', label: 'search_pro_sogou（搜狗）' },
+        { value: 'search_pro_quark', label: 'search_pro_quark（夸克）' },
+      ],
+    },
+  },
+  {
+    type: 'ALIYUN_IQS',
+    group: 'CN',
+    label: '阿里云 IQS 统一搜索',
+    shortLabel: '阿里云 IQS',
+    defaultName: 'aliyun-iqs',
+    defaultBase: 'https://cloud-iqs.aliyuncs.com/search/unified',
+    keyPlaceholder: '阿里云 IQS API Key...',
+    subOption: {
+      label: '阿里云 IQS 引擎档位',
+      defaultValue: 'CNAuto',
+      options: [
+        { value: 'CNAuto', label: 'CNAuto（国内智能路由，推荐）' },
+        { value: 'CNLiteBasic', label: 'CNLiteBasic（极速轻量版）' },
+        { value: 'Generic', label: 'Generic（标准通用）' },
+        { value: 'GenericAdvanced', label: 'GenericAdvanced（增强版）' },
+      ],
+    },
   },
   {
     type: 'BOCHA',
+    group: 'CN',
     label: 'Bocha 博查（中文联网检索）',
+    shortLabel: '博查 Bocha',
+    defaultName: 'bocha-main',
     defaultBase: 'https://api.bochaai.com/v1/web-search',
     keyPlaceholder: 'sk-...',
   },
   {
+    type: 'METASO',
+    group: 'CN',
+    label: '秘塔搜索 Metaso',
+    shortLabel: '秘塔 Metaso',
+    defaultName: 'metaso-search',
+    defaultBase: 'https://metaso.cn/api/v1/search',
+    keyPlaceholder: 'mk-...',
+  },
+  {
+    type: 'TAVILY',
+    group: 'GLOBAL',
+    label: 'Tavily（海外·财经主题）',
+    shortLabel: 'Tavily',
+    defaultName: 'tavily-main',
+    defaultBase: 'https://api.tavily.com/search',
+    keyPlaceholder: 'tvly-...',
+    subOption: {
+      label: 'Tavily 搜索主题',
+      defaultValue: 'finance',
+      options: [
+        { value: 'finance', label: 'finance（财经优先）' },
+        { value: 'general', label: 'general（通用网页）' },
+        { value: 'news', label: 'news（新闻资讯）' },
+      ],
+    },
+  },
+  {
     type: 'SERPER',
+    group: 'GLOBAL',
     label: 'Serper（Google SERP）',
+    shortLabel: 'Serper',
+    defaultName: 'serper-main',
     defaultBase: 'https://google.serper.dev/search',
     keyPlaceholder: 'serper key...',
   },
   {
     type: 'BRAVE',
+    group: 'GLOBAL',
     label: 'Brave Search',
+    shortLabel: 'Brave',
+    defaultName: 'brave-main',
     defaultBase: 'https://api.search.brave.com/res/v1/web/search',
     keyPlaceholder: 'BSA...',
   },
 ]
 
-const SEARCH_PROVIDER_LABEL: Record<SearchProviderType, string> = {
-  TAVILY: 'Tavily',
-  BOCHA: 'Bocha',
-  SERPER: 'Serper',
-  BRAVE: 'Brave',
+const CN_SEARCH_PROVIDERS = SEARCH_PROVIDERS.filter((item) => item.group === 'CN')
+const GLOBAL_SEARCH_PROVIDERS = SEARCH_PROVIDERS.filter((item) => item.group === 'GLOBAL')
+
+const SEARCH_PROVIDER_LABEL: Record<SearchProviderType, string> = Object.fromEntries(
+  SEARCH_PROVIDERS.map((item) => [item.type, item.shortLabel]),
+) as Record<SearchProviderType, string>
+
+function findSearchProviderMeta(type: SearchProviderType) {
+  return SEARCH_PROVIDERS.find((item) => item.type === type) ?? SEARCH_PROVIDERS[0]
 }
 
 function defaultSearchBase(type: SearchProviderType): string {
-  return SEARCH_PROVIDERS.find((item) => item.type === type)?.defaultBase ?? 'https://api.tavily.com/search'
+  return findSearchProviderMeta(type).defaultBase
+}
+
+function defaultSearchName(type: SearchProviderType): string {
+  return findSearchProviderMeta(type).defaultName
 }
 
 function defaultSearchKeyPlaceholder(type: SearchProviderType): string {
-  return SEARCH_PROVIDERS.find((item) => item.type === type)?.keyPlaceholder ?? 'api-key...'
+  return findSearchProviderMeta(type).keyPlaceholder
+}
+
+function defaultSearchSubOption(type: SearchProviderType): string {
+  return findSearchProviderMeta(type).subOption?.defaultValue ?? ''
 }
 
 function AlertSettingsCard() {
@@ -309,9 +417,9 @@ function EditSearchProfileModal({
   const queryClient = useQueryClient()
   const toast = useToast()
   const [providerName, setProviderName] = useState('')
-  const [providerType, setProviderType] = useState<SearchProviderType>('TAVILY')
+  const [providerType, setProviderType] = useState<SearchProviderType>('DEEPSEEK')
   const [apiBase, setApiBase] = useState('')
-  const [searchTopic, setSearchTopic] = useState('finance')
+  const [searchTopic, setSearchTopic] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -322,7 +430,7 @@ function EditSearchProfileModal({
     setProviderName(profile.providerName)
     setProviderType(profile.providerType)
     setApiBase(profile.apiBase)
-    setSearchTopic(profile.searchTopic ?? 'finance')
+    setSearchTopic(profile.searchTopic ?? defaultSearchSubOption(profile.providerType))
     setApiKey('')
     setError(null)
   }, [profile])
@@ -333,7 +441,10 @@ function EditSearchProfileModal({
     if (apiBase.trim() === '' || apiBase.trim() === prevDefault) {
       setApiBase(defaultSearchBase(nextType))
     }
+    setSearchTopic(defaultSearchSubOption(nextType))
   }
+
+  const subOption = findSearchProviderMeta(providerType).subOption
 
   const update = useMutation({
     mutationFn: () => {
@@ -345,7 +456,7 @@ function EditSearchProfileModal({
         providerName,
         providerType,
         apiBase,
-        ...(providerType === 'TAVILY' ? { searchTopic } : {}),
+        ...(subOption !== undefined ? { searchTopic } : {}),
         ...(trimmedKey !== '' ? { apiKey: trimmedKey } : {}),
       })
     },
@@ -380,24 +491,35 @@ function EditSearchProfileModal({
                 value={providerType}
                 onChange={(e) => handleTypeChange(e.target.value as SearchProviderType)}
               >
-                {SEARCH_PROVIDERS.map((item) => (
-                  <option key={item.type} value={item.type}>
-                    {item.label}
-                  </option>
-                ))}
+                <optgroup label="中国大陆搜索服务">
+                  {CN_SEARCH_PROVIDERS.map((item) => (
+                    <option key={item.type} value={item.type}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="海外搜索服务">
+                  {GLOBAL_SEARCH_PROVIDERS.map((item) => (
+                    <option key={item.type} value={item.type}>
+                      {item.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
-            <div className={providerType === 'TAVILY' ? '' : 'md:col-span-2'}>
+            <div className={subOption !== undefined ? '' : 'md:col-span-2'}>
               <label className="label">接口地址</label>
               <input className="input font-mono" value={apiBase} onChange={(e) => setApiBase(e.target.value)} />
             </div>
-            {providerType === 'TAVILY' && (
+            {subOption !== undefined && (
               <div>
-                <label className="label">Tavily 搜索主题</label>
+                <label className="label">{subOption.label}</label>
                 <select className="input" value={searchTopic} onChange={(e) => setSearchTopic(e.target.value)}>
-                  <option value="finance">finance（财经优先）</option>
-                  <option value="general">general（通用网页）</option>
-                  <option value="news">news（新闻资讯）</option>
+                  {subOption.options.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             )}
@@ -442,10 +564,10 @@ function SearchProfilesCard() {
   const toast = useToast()
   const confirm = useConfirm()
 
-  const [providerName, setProviderName] = useState('tavily-main')
-  const [providerType, setProviderType] = useState<SearchProviderType>('TAVILY')
-  const [apiBase, setApiBase] = useState(defaultSearchBase('TAVILY'))
-  const [searchTopic, setSearchTopic] = useState('finance')
+  const [providerName, setProviderName] = useState(defaultSearchName('DEEPSEEK'))
+  const [providerType, setProviderType] = useState<SearchProviderType>('DEEPSEEK')
+  const [apiBase, setApiBase] = useState(defaultSearchBase('DEEPSEEK'))
+  const [searchTopic, setSearchTopic] = useState(defaultSearchSubOption('DEEPSEEK'))
   const [apiKey, setApiKey] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -458,14 +580,18 @@ function SearchProfilesCard() {
 
   const handleTypeChange = (nextType: SearchProviderType) => {
     const prevDefault = defaultSearchBase(providerType)
+    const prevName = defaultSearchName(providerType)
     setProviderType(nextType)
     if (apiBase.trim() === '' || apiBase.trim() === prevDefault) {
       setApiBase(defaultSearchBase(nextType))
     }
-    if (providerName.trim() === '' || providerName === `${providerType.toLowerCase()}-main`) {
-      setProviderName(`${nextType.toLowerCase()}-main`)
+    if (providerName.trim() === '' || providerName === prevName) {
+      setProviderName(defaultSearchName(nextType))
     }
+    setSearchTopic(defaultSearchSubOption(nextType))
   }
+
+  const subOption = findSearchProviderMeta(providerType).subOption
 
   const saveSearchProfile = useMutation({
     mutationFn: () =>
@@ -473,7 +599,7 @@ function SearchProfilesCard() {
         providerName,
         providerType,
         apiBase,
-        ...(providerType === 'TAVILY' ? { searchTopic } : {}),
+        ...(subOption !== undefined ? { searchTopic } : {}),
         apiKey,
       }),
     onSuccess: (profile) => {
@@ -547,7 +673,7 @@ function SearchProfilesCard() {
         <div>
           <h2 className="text-base font-bold text-fg">联网搜索 API 管理</h2>
           <p className="mt-1 text-xs text-fg-muted">
-            为估值取证与深度研报配置个人搜索引擎密钥（Tavily / Bocha / Serper / Brave）；未配置或全部停用时自动回退系统默认搜索。
+            支持中国大陆（DeepSeek / 百度千帆 / 智谱 / 阿里云 IQS / 博查 / 秘塔）及海外（Tavily / Serper / Brave）搜索引擎密钥；未配置或全部停用时自动回退系统默认搜索。
           </p>
         </div>
         <span className="text-[11px] text-fg-muted">密钥仅在计算服务加密保管，页面仅展示脱敏尾号</span>
@@ -561,32 +687,43 @@ function SearchProfilesCard() {
             value={providerType}
             onChange={(event) => handleTypeChange(event.target.value as SearchProviderType)}
           >
-            {SEARCH_PROVIDERS.map((item) => (
-              <option key={item.type} value={item.type}>
-                {item.label}
-              </option>
-            ))}
+            <optgroup label="中国大陆搜索服务">
+              {CN_SEARCH_PROVIDERS.map((item) => (
+                <option key={item.type} value={item.type}>
+                  {item.label}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="海外搜索服务">
+              {GLOBAL_SEARCH_PROVIDERS.map((item) => (
+                <option key={item.type} value={item.type}>
+                  {item.label}
+                </option>
+              ))}
+            </optgroup>
           </select>
         </div>
         <div>
           <label className="label">配置名称</label>
           <input className="input" value={providerName} onChange={(event) => setProviderName(event.target.value)} />
         </div>
-        <div className={providerType === 'TAVILY' ? '' : 'lg:col-span-2'}>
+        <div className={subOption !== undefined ? '' : 'lg:col-span-2'}>
           <label className="label">接口地址</label>
           <input className="input font-mono" value={apiBase} onChange={(event) => setApiBase(event.target.value)} />
         </div>
-        {providerType === 'TAVILY' && (
+        {subOption !== undefined && (
           <div>
-            <label className="label">Tavily 搜索主题</label>
+            <label className="label">{subOption.label}</label>
             <select
               className="input"
               value={searchTopic}
               onChange={(event) => setSearchTopic(event.target.value)}
             >
-              <option value="finance">finance（财经优先）</option>
-              <option value="general">general（通用网页）</option>
-              <option value="news">news（新闻资讯）</option>
+              {subOption.options.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
         )}
@@ -651,9 +788,9 @@ function SearchProfilesCard() {
                 <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10px] font-semibold text-fg-muted">
                   {SEARCH_PROVIDER_LABEL[profile.providerType] ?? profile.providerType}
                 </span>
-                {profile.providerType === 'TAVILY' && profile.searchTopic && (
+                {profile.searchTopic && (
                   <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10px] text-fg-muted">
-                    topic: {profile.searchTopic}
+                    {profile.searchTopic}
                   </span>
                 )}
                 {profile.active && (

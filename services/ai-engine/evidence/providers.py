@@ -410,6 +410,16 @@ class TavilySearchProvider(EvidenceProvider):
     ) -> tuple[list[EvidenceItem], bool]:
         api_base = self._validate_endpoint(config.api_base)
         ptype = config.provider_type.upper()
+        if ptype == "DEEPSEEK":
+            return await self._search_deepseek(query, market, secid, api_base, config.api_key), False
+        if ptype == "BAIDU":
+            return await self._search_baidu(query, market, secid, api_base, config.api_key), False
+        if ptype == "ZHIPU":
+            return await self._search_zhipu(query, market, secid, api_base, config.api_key, config.search_topic), False
+        if ptype == "ALIYUN_IQS":
+            return await self._search_aliyun_iqs(query, market, secid, api_base, config.api_key, config.search_topic), False
+        if ptype == "METASO":
+            return await self._search_metaso(query, market, secid, api_base, config.api_key), False
         if ptype == "TAVILY":
             return await self._search_tavily(query, market, secid, api_base, config.api_key, config.search_topic)
         if ptype == "BOCHA":
@@ -497,6 +507,107 @@ class TavilySearchProvider(EvidenceProvider):
             return response.json()
         except ValueError as exc:
             raise RuntimeError("tavily response is not json") from exc
+
+    async def _search_deepseek(self, query: str, market: str, secid: str,
+                               endpoint: str, api_key: str) -> list[EvidenceItem]:
+        payload = {
+            "query": query,
+            "count": self._max_results,
+            "need_content": False,
+        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="deepseek")
+        rows = body.get("results") or []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("url",),
+            title_keys=("title",),
+            content_keys=("summary", "snippet", "content"),
+        )
+
+    async def _search_baidu(self, query: str, market: str, secid: str,
+                            endpoint: str, api_key: str) -> list[EvidenceItem]:
+        # 百度千帆 AI 搜索单条消息建议不超过 72 字符
+        payload = {
+            "messages": [{"role": "user", "content": query[:72]}],
+            "search_source": "baidu_search_v2",
+            "resource_type_filter": [{"type": "web", "top_k": self._max_results}],
+        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="baidu")
+        rows = body.get("references") or []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("url",),
+            title_keys=("title",),
+            content_keys=("content", "web_anchor", "snippet"),
+        )
+
+    async def _search_zhipu(self, query: str, market: str, secid: str,
+                            endpoint: str, api_key: str, search_engine: str) -> list[EvidenceItem]:
+        payload = {
+            "search_query": query,
+            "search_engine": search_engine or "search_pro",
+            "count": self._max_results,
+            "content_size": "medium",
+        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="zhipu")
+        rows = body.get("search_result") or []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("link", "url"),
+            title_keys=("title",),
+            content_keys=("content", "summary", "snippet"),
+        )
+
+    async def _search_aliyun_iqs(self, query: str, market: str, secid: str,
+                                 endpoint: str, api_key: str, engine_type: str) -> list[EvidenceItem]:
+        payload = {
+            "query": query,
+            "engineType": engine_type or "CNAuto",
+            "contents": {
+                "mainText": False,
+                "markdownText": False,
+                "summary": True,
+                "rerankScore": True,
+            },
+            "advancedParams": {"numResults": self._max_results},
+        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="aliyun_iqs")
+        container = body.get("data") if isinstance(body.get("data"), dict) else body
+        rows = (container.get("pageItems") or container.get("items") or []) if isinstance(container, dict) else []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("url", "link"),
+            title_keys=("title",),
+            content_keys=("summary", "snippet", "mainText"),
+        )
+
+    async def _search_metaso(self, query: str, market: str, secid: str,
+                             endpoint: str, api_key: str) -> list[EvidenceItem]:
+        payload = {
+            "q": query,
+            "scope": "webpage",
+            "size": self._max_results,
+            "includeSummary": False,
+            "conciseSnippet": True,
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="metaso")
+        container = body.get("data") if isinstance(body.get("data"), dict) else body
+        rows = (container.get("webpages") or container.get("results") or []) if isinstance(container, dict) else []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("link", "url"),
+            title_keys=("title",),
+            content_keys=("snippet", "summary", "content"),
+        )
 
     async def _search_bocha(self, query: str, market: str, secid: str,
                             endpoint: str, api_key: str) -> list[EvidenceItem]:

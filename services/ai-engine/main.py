@@ -21,9 +21,9 @@ from providers.company_valuation import EastmoneyValuationHistoryProvider, SinaF
 from providers.eastmoney import EastmoneyKlineProvider, EastmoneyQuoteProvider, EastmoneyResolveProvider
 from providers.tencent_kline import KlineAggregator, TencentKlineProvider
 from providers.index_valuation import CsIndexValuationProvider
-from providers.market_breadth import EastmoneyBreadthProvider
-from providers.market_indices import EastmoneyIndexProvider
-from providers.market_sectors import EastmoneySectorProvider
+from providers.market_breadth import EastmoneyBreadthProvider, MarketBreadthAggregator, TencentBreadthProvider
+from providers.market_indices import EastmoneyIndexProvider, MarketIndexAggregator, TencentIndexProvider
+from providers.market_sectors import EastmoneySectorProvider, MarketSectorAggregator, SinaSectorProvider
 from providers.quote_aggregator import QuoteAggregator
 from providers.tencent_quotes import TencentQuoteProvider
 from providers.watchlist_news import WatchlistNewsProvider
@@ -191,10 +191,10 @@ async def lifespan(app: FastAPI):
     app.state.fundamental_provider = EastmoneyFundamentalProvider()
     app.state.valuation_history_provider = EastmoneyValuationHistoryProvider()
     app.state.fx_provider = SinaFxProvider()
-    app.state.index_provider = EastmoneyIndexProvider()
+    app.state.index_provider = MarketIndexAggregator(primary=TencentIndexProvider(), backup=EastmoneyIndexProvider())
     app.state.index_valuation_provider = CsIndexValuationProvider()
-    app.state.breadth_provider = EastmoneyBreadthProvider()
-    app.state.sector_provider = EastmoneySectorProvider()
+    app.state.breadth_provider = MarketBreadthAggregator(primary=TencentBreadthProvider(), backup=EastmoneyBreadthProvider())
+    app.state.sector_provider = MarketSectorAggregator(primary=SinaSectorProvider(), backup=EastmoneySectorProvider())
     app.state.watchlist_news_provider = WatchlistNewsProvider()
     embedder = build_embedder(settings)
     collection = resolve_collection(embedder.dim, settings.qdrant_collection)

@@ -247,7 +247,7 @@ export const api = {
   },
   market: {
     /** 六段一次返回；每段自带 status / asOf / tradeDate / error，单段失败不阻塞其余段。 */
-    overview: () => request<MarketOverviewView>('/api/v2/market/overview'),
+    overview: () => request<MarketOverviewView>('/api/v2/market/overview', {}, 25_000),
     valuationPercentile: (code: string, window = '5y', refresh = false) =>
       request<IndexValuationView>(
         `/api/v2/market/indices/${encodeURIComponent(code)}/valuation-percentile?window=${window}${
@@ -255,7 +255,7 @@ export const api = {
         }`,
       ),
     /** 强制回源；服务端按用户限流，超限返回 429。 */
-    refresh: () => request<MarketOverviewView>('/api/v2/market/refresh', { method: 'POST' }),
+    refresh: () => request<MarketOverviewView>('/api/v2/market/refresh', { method: 'POST' }, 30_000),
   },
   batches: {
     list: () => request<Batch[]>('/api/v2/batches'),

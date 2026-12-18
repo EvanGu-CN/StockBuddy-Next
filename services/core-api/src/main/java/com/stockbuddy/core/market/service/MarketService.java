@@ -17,6 +17,7 @@ import com.stockbuddy.core.market.domain.MarketSectorView;
 import com.stockbuddy.core.market.engine.IndexPercentileEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.time.DayOfWeek;
@@ -27,6 +28,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 
 /**
  * Market observation read model (N-02).
@@ -42,6 +45,7 @@ public class MarketService {
     private static final Logger log = LoggerFactory.getLogger(MarketService.class);
 
     private static final String SOURCE_EASTMONEY = "EASTMONEY";
+    private static final String SOURCE_TENCENT = "TENCENT";
     private static final String SOURCE_CSINDEX = "CSINDEX";
     private static final String SECTION_INDICES = "indices";
     private static final String SECTION_BREADTH = "breadth";
@@ -66,6 +70,7 @@ public class MarketService {
     private final IndexPercentileEngine percentileEngine;
     private final MarketProperties properties;
     private final RedisLuaRateLimiter rateLimiter;
+    private final ExecutorService executor;
     private final ZoneId zone;
 
     public MarketService(MarketUpstreamGateway gateway,
@@ -74,7 +79,8 @@ public class MarketService {
                          MarketBreadthService breadthService,
                          IndexPercentileEngine percentileEngine,
                          MarketProperties properties,
-                         RedisLuaRateLimiter rateLimiter) {
+                         RedisLuaRateLimiter rateLimiter,
+                         @Qualifier("marketUpstreamExecutor") ExecutorService executor) {
         this.gateway = gateway;
         this.repository = repository;
         this.cache = cache;
@@ -82,17 +88,25 @@ public class MarketService {
         this.percentileEngine = percentileEngine;
         this.properties = properties;
         this.rateLimiter = rateLimiter;
+        this.executor = executor;
         this.zone = ZoneId.of(properties.getTimezone());
     }
 
     // ------------------------------------------------------------------ public API
 
     public MarketOverviewView overview() {
-        MarketSectionView<List<IndexQuoteView>> indices = indicesSection(false);
+        CompletableFuture<MarketSectionView<List<IndexQuoteView>>> indicesFuture =
+                CompletableFuture.supplyAsync(() -> indicesSection(false), executor);
+        CompletableFuture<MarketSectionView<MarketBreadthView>> breadthFuture =
+                CompletableFuture.supplyAsync(() -> breadthSection(false), executor);
+        CompletableFuture<MarketSectionView<MarketSectorView>> sectorsFuture =
+                CompletableFuture.supplyAsync(() -> sectorsSection(false), executor);
+
+        MarketSectionView<List<IndexQuoteView>> indices = indicesFuture.join();
+        MarketSectionView<MarketBreadthView> breadth = breadthFuture.join();
+        MarketSectionView<MarketSectorView> sectors = sectorsFuture.join();
         MarketSectionView<List<IndexQuoteView>> external = externalSection(indices);
         MarketSectionView<List<IndexValuationView>> valuations = valuationsSection();
-        MarketSectionView<MarketBreadthView> breadth = breadthSection(false);
-        MarketSectionView<MarketSectorView> sectors = sectorsSection(false);
         MarketSectionView<MarketCoverageView> coverage =
                 coverageSection(indices, external, valuations, breadth, sectors);
         return new MarketOverviewView(LocalDateTime.now(zone).toString(), cache.sessionOpen(),
@@ -112,10 +126,12 @@ public class MarketService {
                 properties.getRefreshLimit(), properties.refreshWindow())) {
             throw new BusinessException(ErrorCode.RATE_LIMITED, "市场数据刷新过于频繁，请稍后再试");
         }
-        syncIndices();
-        syncBreadth();
-        syncSectors();
-        syncValuations();
+        CompletableFuture.allOf(
+                CompletableFuture.runAsync(this::syncIndices, executor),
+                CompletableFuture.runAsync(this::syncBreadth, executor),
+                CompletableFuture.runAsync(this::syncSectors, executor),
+                CompletableFuture.runAsync(this::syncValuations, executor)
+        ).join();
         return overview();
     }
 
@@ -135,10 +151,15 @@ public class MarketService {
 
     /** Valuation series are daily data: only a series older than 12h is refetched. */
     public void syncValuations() {
+        List<CompletableFuture<Void>> tasks = new ArrayList<>();
         for (IndexCatalog.IndexMeta meta : IndexCatalog.domestic()) {
             if (valuationStale(meta.code())) {
-                buildValuation(meta, properties.getValuationYears(), true);
+                tasks.add(CompletableFuture.runAsync(
+                        () -> buildValuation(meta, properties.getValuationYears(), true), executor));
             }
+        }
+        if (!tasks.isEmpty()) {
+            CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
         }
     }
 
@@ -156,9 +177,9 @@ public class MarketService {
             if (items.stream().noneMatch(item -> item.last() != null)) {
                 return rememberDegraded(SECTION_INDICES, degradeIndices("index_quote_unavailable"));
             }
-            repository.replaceIndexQuotes(items, SOURCE_EASTMONEY, LocalDateTime.now(zone));
+            repository.replaceIndexQuotes(items, SOURCE_TENCENT, LocalDateTime.now(zone));
             MarketSectionView<List<IndexQuoteView>> section =
-                    MarketSectionView.ok(items, latestAsOf(items), null, SOURCE_EASTMONEY);
+                    MarketSectionView.ok(items, latestAsOf(items), null, SOURCE_TENCENT);
             cache.put(SECTION_INDICES, section);
             cache.putLastGood(SECTION_INDICES, section);
             return section;
@@ -190,9 +211,9 @@ public class MarketService {
         if (snapshot.isPresent()) {
             MarketSnapshotRepository.IndexSnapshot stored = snapshot.get();
             return MarketSectionView.stale(stored.items(), latestAsOf(stored.items()), null,
-                    stored.source() == null ? SOURCE_EASTMONEY : stored.source(), error);
+                    stored.source() == null ? SOURCE_TENCENT : stored.source(), error);
         }
-        return MarketSectionView.down(error, SOURCE_EASTMONEY);
+        return MarketSectionView.down(error, SOURCE_TENCENT);
     }
 
     private MarketSectionView<List<IndexQuoteView>> externalSection(

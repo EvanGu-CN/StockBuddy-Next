@@ -653,7 +653,16 @@ export interface AiProfile {
   updatedAt: string | null
 }
 
-export type SearchProviderType = 'TAVILY' | 'BOCHA' | 'SERPER' | 'BRAVE'
+export type SearchProviderType =
+  | 'DEEPSEEK'
+  | 'BAIDU'
+  | 'ZHIPU'
+  | 'ALIYUN_IQS'
+  | 'BOCHA'
+  | 'METASO'
+  | 'TAVILY'
+  | 'SERPER'
+  | 'BRAVE'
 
 export interface SearchProfile {
   id: number

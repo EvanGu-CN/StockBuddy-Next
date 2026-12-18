@@ -233,6 +233,83 @@ class SearchProfileControllerTest {
                 .andExpect(jsonPath("$.data[0].id").value(secondId));
     }
 
+    @Test
+    void chinaMainlandSearchProvidersFillDefaultEndpointsAndValidateSubOptions() throws Exception {
+        when(aiEngineClient.sealKey(any())).thenReturn(Map.of(
+                "ciphertext", "gAAAAA-cn-cipher",
+                "key_hint", "sk-***cn99"));
+        String token = registerAndLogin();
+
+        mockMvc.perform(post("/api/v2/settings/search-profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "providerName", "deepseek-search",
+                                "providerType", "DEEPSEEK",
+                                "apiKey", "sk-ds-123456"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.providerType").value("DEEPSEEK"))
+                .andExpect(jsonPath("$.data.apiBase").value("https://api.deepseek.com/v1/tools/search"));
+
+        mockMvc.perform(post("/api/v2/settings/search-profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "providerName", "baidu-qianfan",
+                                "providerType", "BAIDU",
+                                "apiKey", "bce-v3-123456"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.providerType").value("BAIDU"))
+                .andExpect(jsonPath("$.data.apiBase").value("https://qianfan.baidubce.com/v2/ai_search/web_search"));
+
+        mockMvc.perform(post("/api/v2/settings/search-profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "providerName", "zhipu-search",
+                                "providerType", "ZHIPU",
+                                "apiKey", "zhipu-key-1234"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.providerType").value("ZHIPU"))
+                .andExpect(jsonPath("$.data.apiBase").value("https://open.bigmodel.cn/api/paas/v4/web_search"))
+                .andExpect(jsonPath("$.data.searchTopic").value("search_pro"));
+
+        mockMvc.perform(post("/api/v2/settings/search-profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "providerName", "aliyun-iqs",
+                                "providerType", "ALIYUN_IQS",
+                                "apiKey", "iqs-key-1234"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.providerType").value("ALIYUN_IQS"))
+                .andExpect(jsonPath("$.data.apiBase").value("https://cloud-iqs.aliyuncs.com/search/unified"))
+                .andExpect(jsonPath("$.data.searchTopic").value("CNAuto"));
+
+        mockMvc.perform(post("/api/v2/settings/search-profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "providerName", "metaso-search",
+                                "providerType", "METASO",
+                                "apiKey", "mk-key-1234"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.providerType").value("METASO"))
+                .andExpect(jsonPath("$.data.apiBase").value("https://metaso.cn/api/v1/search"));
+
+        // Invalid Zhipu sub-engine -> 400
+        mockMvc.perform(post("/api/v2/settings/search-profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "providerName", "zhipu-bad",
+                                "providerType", "ZHIPU",
+                                "searchTopic", "invalid_engine",
+                                "apiKey", "zhipu-key-1234"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+    }
+
     private String registerAndLogin() throws Exception {
         String username = "srch_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         MvcResult result = mockMvc.perform(post("/api/v2/auth/register")

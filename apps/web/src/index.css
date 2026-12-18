@@ -179,27 +179,43 @@ html:not([data-theme='dark']) .text-slate-600 {
 html:not([data-theme='dark']) .text-sky-50,
 html:not([data-theme='dark']) .text-sky-100,
 html:not([data-theme='dark']) .text-sky-200,
-html:not([data-theme='dark']) .text-sky-300 {
+html:not([data-theme='dark']) .text-sky-200\/80,
+html:not([data-theme='dark']) .text-sky-300,
+html:not([data-theme='dark']) .text-sky-300\/80 {
   color: #0369a1;
 }
 
 html:not([data-theme='dark']) .text-emerald-50,
+html:not([data-theme='dark']) .text-emerald-100,
 html:not([data-theme='dark']) .text-emerald-200,
-html:not([data-theme='dark']) .text-emerald-300 {
+html:not([data-theme='dark']) .text-emerald-300,
+html:not([data-theme='dark']) .text-emerald-300\/80 {
   color: #15803d;
 }
 
+html:not([data-theme='dark']) .text-amber-50,
+html:not([data-theme='dark']) .text-amber-100,
 html:not([data-theme='dark']) .text-amber-200,
-html:not([data-theme='dark']) .text-amber-300 {
-  color: #b45309;
+html:not([data-theme='dark']) .text-amber-200\/70,
+html:not([data-theme='dark']) .text-amber-200\/80,
+html:not([data-theme='dark']) .text-amber-300,
+html:not([data-theme='dark']) .text-amber-300\/80 {
+  color: #92400e;
 }
 
 html:not([data-theme='dark']) .text-red-50,
+html:not([data-theme='dark']) .text-red-100,
 html:not([data-theme='dark']) .text-red-200,
-html:not([data-theme='dark']) .text-red-300 {
+html:not([data-theme='dark']) .text-red-200\/70,
+html:not([data-theme='dark']) .text-red-200\/80,
+html:not([data-theme='dark']) .text-red-200\/90,
+html:not([data-theme='dark']) .text-red-300,
+html:not([data-theme='dark']) .text-red-300\/80 {
   color: #b91c1c;
 }
 
+html:not([data-theme='dark']) .text-violet-100,
+html:not([data-theme='dark']) .text-violet-200,
 html:not([data-theme='dark']) .text-violet-300 {
   color: #6d28d9;
 }

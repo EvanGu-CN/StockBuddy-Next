@@ -27,10 +27,10 @@ export default function ErrorState({ error, onRetry, retryLabel = '重试', comp
   const amber = AMBER_KINDS.has(info.kind)
   const showRetry = onRetry !== undefined && info.retriable
   const tone = amber
-    ? 'border-amber-500/30 bg-amber-500/[0.07]'
-    : 'border-red-500/30 bg-red-500/[0.07]'
-  const titleTone = amber ? 'text-amber-200' : 'text-red-200'
-  const bodyTone = amber ? 'text-amber-200/70' : 'text-red-200/70'
+    ? 'border-warning/35 bg-warning/10'
+    : 'border-danger/35 bg-danger/10'
+  const titleTone = amber ? 'text-warning' : 'text-danger'
+  const bodyTone = 'text-fg'
   const detailText = info.detail !== null && info.detail !== info.description ? info.detail : null
 
   return (
@@ -42,24 +42,24 @@ export default function ErrorState({ error, onRetry, retryLabel = '重试', comp
         <span
           aria-hidden="true"
           className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-black ${
-            amber ? 'border-amber-400/40 text-amber-300' : 'border-red-400/40 text-red-300'
+            amber ? 'border-warning/40 text-warning' : 'border-danger/40 text-danger'
           }`}
         >
           !
         </span>
         <div className="min-w-0 flex-1">
           {title !== undefined && (
-            <div className="mb-0.5 text-[10px] uppercase tracking-wider text-slate-500">{title}</div>
+            <div className="mb-0.5 text-[10px] uppercase tracking-wider text-fg-muted">{title}</div>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <span className={`text-sm font-semibold ${titleTone}`}>{info.title}</span>
             {info.status !== null && (
-              <span className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+              <span className="rounded border border-line bg-panel/70 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
                 HTTP {info.status}
               </span>
             )}
             {info.code !== null && info.code !== 'ERROR' && (
-              <span className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+              <span className="rounded border border-line bg-panel/70 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
                 {info.code}
               </span>
             )}
@@ -67,8 +67,8 @@ export default function ErrorState({ error, onRetry, retryLabel = '重试', comp
           <p className={`mt-1 text-xs leading-relaxed ${bodyTone}`}>{info.description}</p>
           {detailText !== null && (
             <details className="mt-2">
-              <summary className="cursor-pointer text-[11px] text-slate-500 hover:text-slate-300">技术详情</summary>
-              <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded border border-line bg-ink/60 p-2 font-mono text-[10px] text-slate-400">
+              <summary className="cursor-pointer text-[11px] text-fg-muted hover:text-fg">技术详情</summary>
+              <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 font-mono text-[10px] text-fg-muted">
                 {detailText}
               </pre>
             </details>

@@ -9,9 +9,12 @@ import pytest
 from providers.market_indices import (
     INDEX_WHITELIST,
     EastmoneyIndexProvider,
+    MarketIndexAggregator,
+    TencentIndexProvider,
     build_index_url,
     ensure_index_host,
     parse_index_payload,
+    parse_tencent_index_payload,
     to_index_code,
 )
 from tests.conftest import post_json
@@ -170,3 +173,89 @@ def test_route_returns_the_provider_payload(client):
 
     assert response.status_code == 200
     assert response.json()["items"][0]["code"] == "000001"
+
+
+async def test_tencent_index_provider_parses_cn_hk_us_and_missing_fields():
+    # CN: turnover yuan in field[35] (index 35: price/vol/yuan)
+    cn_fields = [""] * 40
+    cn_fields[1], cn_fields[3], cn_fields[4], cn_fields[5] = "上证指数", "3605.89", "3616.04", "3625.95"
+    cn_fields[30], cn_fields[31], cn_fields[32] = "20261218144006", "-10.15", "-0.28"
+    cn_fields[33], cn_fields[34] = "3641.24", "3603.73"
+    cn_fields[35], cn_fields[37] = "3605.89/377433736/553616186798", "55361619"
+
+    # HK: turnover in field[37] (万 HKD)
+    hk_fields = [""] * 40
+    hk_fields[1], hk_fields[3], hk_fields[4], hk_fields[5] = "恒生指数", "21985.380", "21872.670", "22043.610"
+    hk_fields[30], hk_fields[31], hk_fields[32] = "2026/12/18 14:40:07", "112.710", "0.52"
+    hk_fields[33], hk_fields[34], hk_fields[37] = "22194.420", "21961.400", "12847849.150"
+
+    # US: turnover must remain None
+    us_fields = [""] * 40
+    us_fields[1], us_fields[3], us_fields[4], us_fields[5] = "道琼斯", "48973.79", "47916.42", "48230.27"
+    us_fields[30], us_fields[31], us_fields[32] = "2026-12-17 17:04:58", "1057.37", "2.21"
+    us_fields[33], us_fields[34], us_fields[37] = "48985.30", "48154.67", "39304190545927"
+
+    raw = (
+        f'v_sh000001="{"~".join(cn_fields)}";\n'
+        f'v_r_hkHSI="{"~".join(hk_fields)}";\n'
+        f'v_us.DJI="{"~".join(us_fields)}";\n'
+    )
+
+    async def fake_get(_url: str) -> str:
+        return raw
+
+    provider = TencentIndexProvider(
+        http_get=fake_get,
+        clock=lambda: datetime(2026, 12, 18, 14, 41, tzinfo=SHANGHAI),
+        sleep=_no_sleep,
+    )
+    res = await provider.fetch(["000001", "HSI", "DJIA", "SPX"])
+
+    assert res["source"] == "TENCENT"
+    assert res["error"] is None
+    items = {it["code"]: it for it in res["items"]}
+    assert items["000001"]["last"] == "3605.89"
+    assert items["000001"]["turnover"] == "553616186798"
+    assert items["000001"]["asOf"] == "2026-12-18T14:40:06+08:00"
+    assert items["HSI"]["turnover"] == "128478491500.000"
+    assert items["HSI"]["asOf"] == "2026-12-18T14:40:07+08:00"
+    assert items["DJIA"]["turnover"] is None
+    assert items["DJIA"]["asOf"] == "2026-12-17T17:04:58"
+    assert items["SPX"]["last"] is None and items["SPX"]["error"] == "index_quote_not_found"
+
+
+async def test_market_index_aggregator_fills_missing_or_fails_over():
+    async def primary_get(_url: str) -> str:
+        cn_fields = [""] * 40
+        cn_fields[1], cn_fields[3], cn_fields[30] = "上证指数", "3605.89", "20261218144006"
+        return f'v_sh000001="{"~".join(cn_fields)}";'
+
+    backup_calls: list[str] = []
+
+    async def backup_get(url: str) -> str:
+        backup_calls.append(url)
+        return _payload(_row("000300", 1, "沪深300"))
+
+    agg = MarketIndexAggregator(
+        primary=TencentIndexProvider(http_get=primary_get, sleep=_no_sleep),
+        backup=EastmoneyIndexProvider(http_get=backup_get, sleep=_no_sleep),
+    )
+    res = await agg.fetch(["000001", "000300"])
+
+    assert len(backup_calls) == 1
+    assert "1.000300" in backup_calls[0] and "1.000001" not in backup_calls[0]
+    items = {it["code"]: it for it in res["items"]}
+    assert items["000001"]["last"] == "3605.89"
+    assert items["000300"]["last"] == "3618.69"
+    assert res["source"] == "TENCENT"
+
+    async def broken_get(_url: str) -> str:
+        raise RuntimeError("primary down")
+
+    agg_failover = MarketIndexAggregator(
+        primary=TencentIndexProvider(http_get=broken_get, sleep=_no_sleep),
+        backup=EastmoneyIndexProvider(http_get=backup_get, sleep=_no_sleep),
+    )
+    res2 = await agg_failover.fetch(["000300"])
+    assert res2["source"] == "EASTMONEY"
+    assert res2["items"][0]["last"] == "3618.69"

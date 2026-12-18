@@ -115,16 +115,16 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
             aria-labelledby="sb-confirm-title"
             className="w-full max-w-md animate-dialog-in rounded-card border border-line bg-panel p-5 shadow-pop"
           >
-            <h2 id="sb-confirm-title" className="text-base font-bold text-white">
+            <h2 id="sb-confirm-title" className="text-base font-bold text-fg">
               {pending.title}
             </h2>
             {pending.description !== undefined && (
-              <div className="mt-2 text-sm leading-relaxed text-slate-300">{pending.description}</div>
+              <div className="mt-2 text-sm leading-relaxed text-fg-muted">{pending.description}</div>
             )}
             {pending.consequences !== undefined && pending.consequences.length > 0 && (
-              <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
-                <p className="text-[11px] font-semibold tracking-wider text-amber-200">影响范围</p>
-                <ul className="mt-1 space-y-1 text-xs leading-relaxed text-amber-100">
+              <div className="mt-3 rounded-xl border border-warning/35 bg-warning/10 p-3">
+                <p className="text-[11px] font-semibold tracking-wider text-warning">影响范围</p>
+                <ul className="mt-1 space-y-1 text-xs leading-relaxed text-fg">
                   {pending.consequences.map((item) => (
                     <li key={item} className="flex gap-2">
                       <span aria-hidden="true">·</span>

@@ -18,10 +18,21 @@ from core.config import settings
 logger = logging.getLogger(__name__)
 
 DEFAULT_SEARCH_ENDPOINTS: dict[str, str] = {
-    "TAVILY": "https://api.tavily.com/search",
+    "DEEPSEEK": "https://api.deepseek.com/v1/tools/search",
+    "BAIDU": "https://qianfan.baidubce.com/v2/ai_search/web_search",
+    "ZHIPU": "https://open.bigmodel.cn/api/paas/v4/web_search",
+    "ALIYUN_IQS": "https://cloud-iqs.aliyuncs.com/search/unified",
     "BOCHA": "https://api.bochaai.com/v1/web-search",
+    "METASO": "https://metaso.cn/api/v1/search",
+    "TAVILY": "https://api.tavily.com/search",
     "SERPER": "https://google.serper.dev/search",
     "BRAVE": "https://api.search.brave.com/res/v1/web/search",
+}
+
+_DEFAULT_TOPICS: dict[str, str] = {
+    "TAVILY": "finance",
+    "ZHIPU": "search_pro",
+    "ALIYUN_IQS": "CNAuto",
 }
 
 
@@ -125,8 +136,8 @@ def make_search_resolver(
                     provider_type = "TAVILY"
                 api_base = str(row.get("api_base") or "").strip() or DEFAULT_SEARCH_ENDPOINTS[provider_type]
                 topic = str(row.get("search_topic") or "").strip()
-                if provider_type == "TAVILY" and not topic:
-                    topic = "finance"
+                if not topic and provider_type in _DEFAULT_TOPICS:
+                    topic = _DEFAULT_TOPICS[provider_type]
                 return ResolvedSearchConfig(
                     provider_type=provider_type,
                     provider_name=str(row.get("provider_name") or provider_type.lower()),

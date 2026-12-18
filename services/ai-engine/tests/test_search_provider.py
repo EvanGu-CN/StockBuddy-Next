@@ -191,3 +191,86 @@ async def test_tavily_provider_executes_serper_and_brave_via_toolbox():
     assert brave_detail["providerType"] == "BRAVE" and brave_detail["source"] == "USER"
     assert seen[1]["method"] == "GET"
     assert seen[1]["headers"].get("x-subscription-token") == "brave-key-8"
+
+
+async def test_china_mainland_providers_deepseek_baidu_zhipu_aliyun_metaso():
+    captured: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = json.loads(request.content)
+        captured.append({
+            "url": url,
+            "auth": request.headers.get("authorization"),
+            "body": body,
+        })
+        if "deepseek.com" in url:
+            return httpx.Response(200, json={
+                "results": [
+                    {"title": "DeepSeek 研报", "url": "https://example.com/ds", "summary": "毛利率保持稳定"},
+                ],
+            })
+        if "baidubce.com" in url:
+            return httpx.Response(200, json={
+                "references": [
+                    {"title": "百度千帆财经", "url": "https://example.com/bd", "content": "分红预案已公告"},
+                ],
+            })
+        if "bigmodel.cn" in url:
+            return httpx.Response(200, json={
+                "search_result": [
+                    {"title": "智谱财经搜索", "link": "https://example.com/zp", "content": "现金流充裕"},
+                ],
+            })
+        if "aliyuncs.com" in url:
+            return httpx.Response(200, json={
+                "data": {
+                    "pageItems": [
+                        {"title": "阿里云IQS", "url": "https://example.com/iqs", "summary": "产能持续扩张"},
+                    ],
+                },
+            })
+        return httpx.Response(200, json={
+            "data": {
+                "results": [
+                    {"title": "秘塔搜索", "url": "https://example.com/mt", "snippet": "研发投入同比增长"},
+                ],
+            },
+        })
+
+    store = {
+        11: [sealed_search_row(user_id=11, provider_type="DEEPSEEK",
+                               api_base="https://api.deepseek.com/v1/tools/search", api_key="sk-ds-11")],
+        12: [sealed_search_row(user_id=12, provider_type="BAIDU",
+                               api_base="https://qianfan.baidubce.com/v2/ai_search/web_search", api_key="bce-12")],
+        13: [sealed_search_row(user_id=13, provider_type="ZHIPU",
+                               api_base="https://open.bigmodel.cn/api/paas/v4/web_search",
+                               search_topic="search_pro", api_key="zp-13")],
+        14: [sealed_search_row(user_id=14, provider_type="ALIYUN_IQS",
+                               api_base="https://cloud-iqs.aliyuncs.com/search/unified",
+                               search_topic="CNAuto", api_key="iqs-14")],
+        15: [sealed_search_row(user_id=15, provider_type="METASO",
+                               api_base="https://metaso.cn/api/v1/search", api_key="mk-15")],
+    }
+    resolver = make_search_resolver("", loader=lambda uid: store.get(uid, []))
+    provider = TavilySearchProvider("", transport=httpx.MockTransport(handler), config_resolver=resolver)
+    toolbox = EvidenceToolbox(tavily_provider=provider)
+
+    for uid, ptype, expected_url in (
+        (11, "DEEPSEEK", "https://example.com/ds"),
+        (12, "BAIDU", "https://example.com/bd"),
+        (13, "ZHIPU", "https://example.com/zp"),
+        (14, "ALIYUN_IQS", "https://example.com/iqs"),
+        (15, "METASO", "https://example.com/mt"),
+    ):
+        items, detail = await toolbox.dispatch("web_search", {**TASK, "userId": uid}, {"query": "贵州茅台 600519"})
+        assert len(items) == 1
+        assert items[0].url == expected_url
+        assert detail["providerType"] == ptype
+        assert detail["source"] == "USER"
+
+    assert captured[0]["auth"] == "Bearer sk-ds-11" and captured[0]["body"]["query"] == "贵州茅台 600519"
+    assert captured[1]["auth"] == "Bearer bce-12" and captured[1]["body"]["search_source"] == "baidu_search_v2"
+    assert captured[2]["auth"] == "Bearer zp-13" and captured[2]["body"]["search_engine"] == "search_pro"
+    assert captured[3]["auth"] == "Bearer iqs-14" and captured[3]["body"]["engineType"] == "CNAuto"
+    assert captured[4]["auth"] == "Bearer mk-15" and captured[4]["body"]["q"] == "贵州茅台 600519"

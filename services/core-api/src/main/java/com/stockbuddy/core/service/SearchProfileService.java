@@ -31,14 +31,28 @@ import java.util.Set;
 @Service
 public class SearchProfileService {
 
-    private static final Map<String, String> DEFAULT_ENDPOINTS = Map.of(
-            "TAVILY", "https://api.tavily.com/search",
-            "BOCHA", "https://api.bochaai.com/v1/web-search",
-            "SERPER", "https://google.serper.dev/search",
-            "BRAVE", "https://api.search.brave.com/res/v1/web/search"
+    private static final Map<String, String> DEFAULT_ENDPOINTS = Map.ofEntries(
+            Map.entry("DEEPSEEK", "https://api.deepseek.com/v1/tools/search"),
+            Map.entry("BAIDU", "https://qianfan.baidubce.com/v2/ai_search/web_search"),
+            Map.entry("ZHIPU", "https://open.bigmodel.cn/api/paas/v4/web_search"),
+            Map.entry("ALIYUN_IQS", "https://cloud-iqs.aliyuncs.com/search/unified"),
+            Map.entry("BOCHA", "https://api.bochaai.com/v1/web-search"),
+            Map.entry("METASO", "https://metaso.cn/api/v1/search"),
+            Map.entry("TAVILY", "https://api.tavily.com/search"),
+            Map.entry("SERPER", "https://google.serper.dev/search"),
+            Map.entry("BRAVE", "https://api.search.brave.com/res/v1/web/search")
     );
 
     private static final Set<String> TAVILY_TOPICS = Set.of("finance", "general", "news");
+    private static final Set<String> ZHIPU_ENGINES = Set.of(
+            "search_pro", "search_std", "search_pro_sogou", "search_pro_quark"
+    );
+    private static final Map<String, String> ALIYUN_IQS_ENGINES = Map.of(
+            "cnauto", "CNAuto",
+            "cnlitebasic", "CNLiteBasic",
+            "generic", "Generic",
+            "genericadvanced", "GenericAdvanced"
+    );
 
     private final SearchProfileMapper profileMapper;
     private final AiEngineClient aiEngineClient;
@@ -210,7 +224,7 @@ public class SearchProfileService {
         String normalized = raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
         if (!DEFAULT_ENDPOINTS.containsKey(normalized)) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "不支持的搜索服务类型，可选：TAVILY / BOCHA / SERPER / BRAVE");
+                    "不支持的搜索服务类型，可选：DEEPSEEK / BAIDU / ZHIPU / ALIYUN_IQS / BOCHA / METASO / TAVILY / SERPER / BRAVE");
         }
         return normalized;
     }
@@ -235,15 +249,33 @@ public class SearchProfileService {
     }
 
     private String normalizeTopic(String raw, String providerType) {
-        if (!"TAVILY".equals(providerType)) {
-            return null;
+        String trimmed = raw == null ? "" : raw.trim();
+        if ("TAVILY".equals(providerType)) {
+            String topic = trimmed.isEmpty() ? "finance" : trimmed.toLowerCase(Locale.ROOT);
+            if (!TAVILY_TOPICS.contains(topic)) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "Tavily 搜索主题仅支持 finance / general / news");
+            }
+            return topic;
         }
-        String topic = raw == null || raw.isBlank() ? "finance" : raw.trim().toLowerCase(Locale.ROOT);
-        if (!TAVILY_TOPICS.contains(topic)) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                    "Tavily 搜索主题仅支持 finance / general / news");
+        if ("ZHIPU".equals(providerType)) {
+            String engine = trimmed.isEmpty() ? "search_pro" : trimmed.toLowerCase(Locale.ROOT);
+            if (!ZHIPU_ENGINES.contains(engine)) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "智谱搜索引擎仅支持 search_pro / search_std / search_pro_sogou / search_pro_quark");
+            }
+            return engine;
         }
-        return topic;
+        if ("ALIYUN_IQS".equals(providerType)) {
+            String key = trimmed.isEmpty() ? "cnauto" : trimmed.toLowerCase(Locale.ROOT);
+            String canonical = ALIYUN_IQS_ENGINES.get(key);
+            if (canonical == null) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "阿里云 IQS 引擎仅支持 CNAuto / CNLiteBasic / Generic / GenericAdvanced");
+            }
+            return canonical;
+        }
+        return null;
     }
 
     private void deactivateOthers(Long userId, Long keepId) {
