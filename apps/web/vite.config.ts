@@ -1,0 +1,44 @@
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+    proxy: {
+      '/api/v2': {
+        target: 'http://127.0.0.1:8081',
+        changeOrigin: true,
+        ws: true,
+      },
+    },
+  },
+  build: {
+    outDir: 'dist',
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        // 框架与图表独立分包：首屏不再为 ECharts 付下载成本，
+        // 且升级业务代码时这些长期稳定的 vendor chunk 仍可命中浏览器缓存。
+        manualChunks(id) {
+          if (!id.includes('node_modules')) {
+            return undefined
+          }
+          if (id.includes('echarts') || id.includes('zrender')) {
+            return 'vendor-echarts'
+          }
+          if (id.includes('@tanstack')) {
+            return 'vendor-query'
+          }
+          if (id.includes('react-router') || id.includes('@remix-run')) {
+            return 'vendor-router'
+          }
+          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+            return 'vendor-react'
+          }
+          return 'vendor'
+        },
+      },
+    },
+  },
+})

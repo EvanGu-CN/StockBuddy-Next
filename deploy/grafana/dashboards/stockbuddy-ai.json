@@ -1,0 +1,376 @@
+{
+  "uid": "sb2-ai",
+  "title": "StockBuddy Next · AI 业务大盘",
+  "tags": ["stockbuddy", "ai", "kafka", "o04", "o05"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "15s",
+  "time": { "from": "now-3h", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "AI 请求 QPS（估值 / 投研）",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_server_requests_seconds_count{uri=~\"/api/v2/(valuations/batches|research/runs)\"}[5m]))",
+          "legendFormat": "AI QPS"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 12 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "任务耗时 p50 / p95（取证 + 两阶段 LLM）",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "stockbuddy_ai_task_latency_seconds{quantile=\"0.5\"}",
+          "legendFormat": "{{pipeline}} p50"
+        },
+        {
+          "refId": "B",
+          "expr": "stockbuddy_ai_task_latency_seconds{quantile=\"0.95\"}",
+          "legendFormat": "{{pipeline}} p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "累计 Token 消耗",
+      "gridPos": { "h": 8, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum(stockbuddy_ai_llm_tokens_total)", "legendFormat": "tokens" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "LLM Token 消耗速率（prompt / completion）",
+      "gridPos": { "h": 8, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pipeline, type) (rate(stockbuddy_ai_llm_tokens_total[5m]))",
+          "legendFormat": "{{pipeline}}/{{type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 25 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "估值结果速率（成功 / 降级 / 失败 / 取消）",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (rate(stockbuddy_ai_outcome_total{pipeline=\"valuation\"}[5m]))",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "估值降级率（进程累计）",
+      "gridPos": { "h": 8, "w": 4, "x": 8, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(stockbuddy_ai_outcome_total{pipeline=\"valuation\",status=\"degraded\"}) or vector(0)) / clamp_min(sum(stockbuddy_ai_outcome_total{pipeline=\"valuation\"}), 1)",
+          "legendFormat": "degraded ratio"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.1 }, { "color": "red", "value": 0.3 }]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "退款率（进程累计）",
+      "gridPos": { "h": 8, "w": 4, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(stockbuddy_ai_refund_total) or vector(0)) / clamp_min(sum(stockbuddy_ai_outcome_total), 1)",
+          "legendFormat": "refund ratio"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.05 }, { "color": "red", "value": 0.2 }]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "退款积分速率（按 pipeline）",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pipeline) (rate(stockbuddy_ai_refund_points_total[5m]))",
+          "legendFormat": "{{pipeline}} points/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 25 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "证据条数分布（p50 / p95，入 prompt）",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum(rate(stockbuddy_ai_evidence_items_bucket[5m])) by (le))",
+          "legendFormat": "p50 items"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum(rate(stockbuddy_ai_evidence_items_bucket[5m])) by (le))",
+          "legendFormat": "p95 items"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "证据来源计数（RAG / 财报 / 公告 / 网页）",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (source) (rate(stockbuddy_ai_evidence_source_total[5m]))",
+          "legendFormat": "{{source}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 30, "stacking": { "mode": "normal" } } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "证据 Provider 错误率（进程累计）",
+      "gridPos": { "h": 8, "w": 4, "x": 16, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(stockbuddy_ai_provider_total{status=\"ERROR\"}) or vector(0)) / clamp_min(sum(stockbuddy_ai_provider_total), 1)",
+          "legendFormat": "provider error ratio"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 0.1 }, { "color": "red", "value": 0.3 }]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Provider 调用结果（OK / ERROR / SKIPPED / DEGRADED）",
+      "gridPos": { "h": 8, "w": 4, "x": 20, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, status) (rate(stockbuddy_ai_provider_total[5m]))",
+          "legendFormat": "{{provider}}/{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 30 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "投研 Agent 结果速率",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (rate(stockbuddy_ai_outcome_total{pipeline=\"research\"}[5m]))",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "text",
+      "title": "trace 链路与指标口径",
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 24 },
+      "options": {
+        "mode": "markdown",
+        "content": "### 一条任务怎么追\n`HTTP X-Trace-Id` → `ai_batches.trace_id` → `ai_outbox_events.trace_id` + 派发 payload → Kafka → Python 日志 / 回传事件 `traceId` → Java 消费端 MDC → 任务中心抽屉可复制 trace id。\n\n### 指标口径\n- **证据条数**：事件 `evidenceReport.total`（送入 prompt 的条数），直方图 p50/p95；\n- **来源计数**：`evidenceReport.returnedCounts`，按 RAG / 财报 / 公告 / 网页；\n- **Provider 错误率**：`provider_total{status=\"ERROR\"}` / 全部 provider 调用；\n- **退款率**：任务级 `refund_total` / `outcome_total`，与积分流水一致；\n- 比率类面板使用**进程累计**计数（counter 从首次事件才开始暴露，跨进程重启会归零），趋势面板使用 `rate`；\n- 所有标签都是有界枚举（pipeline / status / source / provider），不含 `user_id` 或 `secid`。"
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "RAG 召回通道条数（向量 / BM25 / 融合 / 重排）",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (channel) (increase(stockbuddy_rag_recall_total[1h]))",
+          "legendFormat": "{{channel}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 30, "stacking": { "mode": "normal" } } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "RAG 重排得分 p50 / p95（0..1）",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "stockbuddy_rag_rerank_score{kind=\"top\",quantile=\"0.5\"}",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "stockbuddy_rag_rerank_score{kind=\"top\",quantile=\"0.95\"}",
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "decimals": 2, "min": 0, "max": 1, "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10 } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "证据时效性分布（新鲜 / 近期 / 偏旧 / 未标注）",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (state) (increase(stockbuddy_rag_freshness_total[1h]))",
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "lineWidth": 1, "fillOpacity": 30, "stacking": { "mode": "normal" } } },
+        "overrides": []
+      }
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "跨报告期指标冲突（累计）",
+      "gridPos": { "h": 8, "w": 6, "x": 0, "y": 40 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(stockbuddy_rag_conflict_total)",
+          "legendFormat": "conflicts"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 19,
+      "type": "text",
+      "title": "RAG 链路指标口径（O-05）",
+      "gridPos": { "h": 8, "w": 18, "x": 6, "y": 40 },
+      "options": {
+        "mode": "markdown",
+        "content": "### 召回 → 融合 → 重排 → 时效性判断\n- **召回条数**：`rag_recall_total{channel=dense|sparse|fused|reranked}`，dense 为向量召回、sparse 为 BM25，fused 为 RRF(k=60) 融合池，reranked 为最终返回条数；\n- **重排得分**：规则交叉特征（词项覆盖 0.35 / 短语命中 0.15 / 来源可信度 0.20 / 时效性 0.15 / 融合名次 0.15）加权到 0..1，只记录 `kind=top` 与 `kind=avg`；\n- **时效性**：FRESH ≤270 天、RECENT ≤540 天、STALE 更久、UNKNOWN 表示缺少可解析报告期（缺失就标未知，不猜日期）；\n- **冲突**：同一指标在不同报告期取值不同才计数；单位不同（亿元 / 亿港元）不做换算比较，宁可漏报不误报；\n- **检索请求**：`rag_search_total` 为返回 retrieval 摘要的检索次数，所有标签均为有界枚举，不含查询词、`user_id` 或 `secid`。"
+      }
+    }
+  ]
+}

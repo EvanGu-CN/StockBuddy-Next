@@ -1,0 +1,52 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:stockbuddy_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  flyway:
+    enabled: true
+    locations: classpath:db/migration,classpath:db/vendor/h2
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: test_redis_pwd
+  kafka:
+    admin:
+      auto-create: false
+    listener:
+      auto-startup: false
+
+stockbuddy:
+  jwt:
+    secret: test_secret_key_please_change_0123456789abcdef0123456789
+    expiration-minutes: 60
+  internal:
+    hmac-secret: test_internal_hmac_secret
+  ai-engine:
+    base-url: http://127.0.0.1:8091
+  files:
+    root: ${java.io.tmpdir}/stockbuddy-test-files
+  outbox:
+    initial-delay-ms: 3600000
+    poll-interval-ms: 3600000
+  reconcile:
+    initial-delay-ms: 3600000
+    poll-interval-ms: 3600000
+  jobs:
+    reconcile-initial-delay-ms: 3600000
+    reconcile-interval-ms: 3600000
+  alerts:
+    enabled: false
+    scan-initial-delay-ms: 3600000
+    scan-interval-ms: 3600000
+  market:
+    enabled: false
+    sync-initial-delay-ms: 3600000
+    sync-interval-ms: 3600000
+    valuation-sync-interval-ms: 3600000
+
+logging:
+  level:
+    org.springframework.kafka: WARN

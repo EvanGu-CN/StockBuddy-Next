@@ -1,0 +1,238 @@
+server:
+  port: 8081
+  shutdown: graceful
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+  tomcat:
+    max-swallow-size: 30MB
+
+spring:
+  application:
+    name: stockbuddy-core-api
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:stockbuddy_v2}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=utf8&rewriteBatchedStatements=true
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:change_me}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 30000
+      pool-name: stockbuddy-hikari
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration,classpath:db/vendor/{vendor}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:change_me}
+      timeout: 3000ms
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:127.0.0.1:9092}
+    producer:
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 1
+    consumer:
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 1
+      properties:
+        max.poll.interval.ms: 600000
+    listener:
+      ack-mode: manual_immediate
+  jackson:
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    default-enum-type-handler: org.apache.ibatis.type.EnumTypeHandler
+  global-config:
+    banner: false
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+  metrics:
+    tags:
+      application: stockbuddy-core-api
+
+# O-04：所有 Java 日志带 traceId，便于与 Kafka 消息、Python 日志和任务详情对齐
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{traceId:-no-trace}] %logger{40} - %msg%n"
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      aiEngine:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 5
+        register-health-indicator: true
+      quoteUpstream:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+      klineUpstream:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+      resolveUpstream:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+      fundamentalsUpstream:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+      companyMarketUpstream:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+      marketUpstream:
+        sliding-window-size: 20
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+  retry:
+    instances:
+      aiEngine:
+        max-attempts: 2
+        wait-duration: 200ms
+  timelimiter:
+    instances:
+      aiEngine:
+        timeout-duration: 5s
+        cancel-running-future: true
+
+stockbuddy:
+  jwt:
+    secret: ${JWT_SECRET:change_me_to_a_long_random_secret_at_least_32_chars}
+    expiration-minutes: 720
+    cookie-name: stockbuddy_token
+  internal:
+    hmac-secret: ${INTERNAL_HMAC_SECRET:change_me_internal_hmac_secret}
+    deadline-ms: 60000
+  ai-engine:
+    base-url: ${AI_ENGINE_BASE_URL:http://127.0.0.1:8091}
+  quote:
+    max-targets: 50
+    cache-open-seconds: 10
+    cache-closed-seconds: 600
+    last-good-ttl-seconds: 604800
+    flight-ttl-seconds: 5
+    follower-wait-ms: 1500
+    upstream-timeout-ms: 3000
+    kline-upstream-timeout-ms: 5000
+    kline-cache-seconds: 300
+  company:
+    fundamentals-ttl-hours: 24
+    max-periods: 8
+    upstream-timeout-ms: 3000
+    valuation-history-ttl-hours: 24
+    fx-cache-seconds: 3600
+    fx-last-good-ttl-seconds: 604800
+    price-reference:
+      max-gap-days: 3
+      window-years: 5
+      min-samples: 60
+    refresh-limit: 3
+    refresh-window-seconds: 10
+    timezone: Asia/Shanghai
+  portfolio:
+    allow-negative-cash: false
+  market:
+    enabled: true
+    cache-open-seconds: 60
+    cache-closed-seconds: 600
+    last-good-ttl-seconds: 604800
+    upstream-timeout-ms: 8000
+    failure-cache-seconds: 120
+    refresh-limit: 3
+    refresh-window-seconds: 10
+    min-samples: 250
+    valuation-years: 5
+    sector-top: 10
+    sync-interval-ms: 300000
+    sync-initial-delay-ms: 30000
+    valuation-sync-interval-ms: 3600000
+    lock-seconds: 240
+    timezone: Asia/Shanghai
+  jobs:
+    max-concurrent: 2
+    heartbeat-timeout-seconds: 90
+    holding-health-points: 2
+  alerts:
+    enabled: true
+    scan-interval-ms: 60000
+    scan-initial-delay-ms: 30000
+    lock-seconds: 55
+  files:
+    root: ${FILES_ROOT:./data/files}
+  kafka:
+    dispatch-topic: stockbuddy.ai.task.dispatch
+    event-topic: stockbuddy.ai.task.event
+    dlq-topic: stockbuddy.ai.task.dlq
+    job-dispatch-topic: stockbuddy.ai.job.dispatch
+    job-event-topic: stockbuddy.ai.job.event
+  governance:
+    rate-limit-per-minute: 30
+    max-concurrent-batches: 3
+    valuation-unit-points: 1
+    ask-dyp-points: 1
+    weekly-points-limit: 200
+  valuation:
+    engine-version: v2.0.0
+  outbox:
+    batch-size: 20
+    send-timeout-ms: 5000
+    max-retry: 5
+    initial-delay-ms: 5000
+    poll-interval-ms: 2000
+  reconcile:
+    stale-minutes: 15
+    initial-delay-ms: 10000
+    poll-interval-ms: 60000

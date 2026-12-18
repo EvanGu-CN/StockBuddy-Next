@@ -1,0 +1,685 @@
+[
+  {
+    "name": "a_share_balanced_band_exact_ladder",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "87",
+      "sellAnchor": "110",
+      "buyStepPct": "6.00",
+      "sellStepPct": "8.00",
+      "pricePosition": "waiting",
+      "buy": [
+        "87.00",
+        "81.78",
+        "76.87",
+        "72.25",
+        "67.91"
+      ],
+      "sell": [
+        "110.00",
+        "118.80",
+        "128.31",
+        "138.58",
+        "149.67"
+      ]
+    }
+  },
+  {
+    "name": "a_share_buy_anchor_is_below_weighted_value",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "50",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "30",
+      "mid": "35",
+      "high": "38"
+    },
+    "base": {
+      "low": "40",
+      "mid": "45",
+      "high": "48"
+    },
+    "bull": {
+      "low": "52",
+      "mid": "58",
+      "high": "60"
+    },
+    "dataAsOfDaysAgo": 3,
+    "currentPrice": "42",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "43.5",
+      "sellAnchor": "55",
+      "buyStepPct": "8.87",
+      "sellStepPct": "8.00",
+      "pricePosition": "in_buy_zone"
+    }
+  },
+  {
+    "name": "base_mid_caps_the_buy_anchor",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "LOW",
+    "bear": {
+      "low": "78",
+      "mid": "82",
+      "high": "85"
+    },
+    "base": {
+      "low": "86",
+      "mid": "88",
+      "high": "90"
+    },
+    "bull": {
+      "low": "95",
+      "mid": "102",
+      "high": "110"
+    },
+    "dataAsOfDaysAgo": 1,
+    "currentPrice": "112",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "88",
+      "sellAnchor": "110",
+      "pricePosition": "above_sell1"
+    }
+  },
+  {
+    "name": "high_uncertainty_adds_five_points_of_margin",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "HIGH",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 2,
+    "currentPrice": null,
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "85",
+      "sellAnchor": "110",
+      "pricePosition": null
+    }
+  },
+  {
+    "name": "high_uncertainty_blocked_by_config",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "HIGH",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 2,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": false,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "HIGH_UNCERTAINTY_BLOCKED"
+    }
+  },
+  {
+    "name": "stale_valuation_is_rejected",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 120,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "STALE"
+    }
+  },
+  {
+    "name": "missing_generation_date_is_stale",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": null,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "STALE"
+    }
+  },
+  {
+    "name": "weighted_value_missing",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": null,
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "WEIGHTED_INVALID"
+    }
+  },
+  {
+    "name": "weighted_value_negative",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "-1",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "WEIGHTED_INVALID"
+    }
+  },
+  {
+    "name": "bear_scenario_missing",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": null,
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "SCENARIO_MISSING"
+    }
+  },
+  {
+    "name": "bull_scenario_missing",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": null,
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "SCENARIO_MISSING"
+    }
+  },
+  {
+    "name": "bear_mid_must_be_below_base_mid",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "99",
+      "high": "100"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "SCENARIO_ORDER_INVALID"
+    }
+  },
+  {
+    "name": "bear_high_must_not_exceed_base_mid",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "97"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "SCENARIO_ORDER_INVALID"
+    }
+  },
+  {
+    "name": "scenario_low_above_mid_is_invalid",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "86",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "SCENARIO_ORDER_INVALID"
+    }
+  },
+  {
+    "name": "single_scenario_width_above_one",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "10",
+      "mid": "50",
+      "high": "90"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "WIDTH_TOO_WIDE"
+    }
+  },
+  {
+    "name": "bull_bear_spread_above_max",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "20",
+      "mid": "30",
+      "high": "40"
+    },
+    "base": {
+      "low": "45",
+      "mid": "50",
+      "high": "55"
+    },
+    "bull": {
+      "low": "100",
+      "mid": "115",
+      "high": "130"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "60",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "SPREAD_TOO_WIDE"
+    }
+  },
+  {
+    "name": "spread_exactly_at_max_is_accepted",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "20",
+      "mid": "30",
+      "high": "35"
+    },
+    "base": {
+      "low": "55",
+      "mid": "60",
+      "high": "65"
+    },
+    "bull": {
+      "low": "90",
+      "mid": "105",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "70",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "60",
+      "sellAnchor": "110",
+      "pricePosition": "waiting"
+    }
+  },
+  {
+    "name": "hk_stock_uses_hkex_tick_bands",
+    "market": "HK_STOCK",
+    "currency": "CNY",
+    "weighted": "400",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "300",
+      "mid": "330",
+      "high": "350"
+    },
+    "base": {
+      "low": "360",
+      "mid": "380",
+      "high": "395"
+    },
+    "bull": {
+      "low": "420",
+      "mid": "450",
+      "high": "480"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "390",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": false,
+      "rejectCode": "CURRENCY_MISMATCH"
+    }
+  },
+  {
+    "name": "hk_stock_hkd_ladder_is_tick_aligned",
+    "market": "HK_STOCK",
+    "currency": "HKD",
+    "weighted": "400",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "300",
+      "mid": "330",
+      "high": "350"
+    },
+    "base": {
+      "low": "360",
+      "mid": "380",
+      "high": "395"
+    },
+    "bull": {
+      "low": "420",
+      "mid": "450",
+      "high": "480"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "390",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "348",
+      "sellAnchor": "440",
+      "pricePosition": "waiting"
+    }
+  },
+  {
+    "name": "a_share_penny_prices_stay_positive",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "5",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "3.6",
+      "mid": "3.9",
+      "high": "4.1"
+    },
+    "base": {
+      "low": "4.2",
+      "mid": "4.4",
+      "high": "4.6"
+    },
+    "bull": {
+      "low": "5.0",
+      "mid": "5.4",
+      "high": "5.8"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "4.4",
+    "buyCount": 5,
+    "sellCount": 5,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "pricePosition": "waiting"
+    }
+  },
+  {
+    "name": "level_counts_control_the_generated_tiers",
+    "market": "A_SHARE",
+    "currency": "CNY",
+    "weighted": "100",
+    "uncertainty": "MEDIUM",
+    "bear": {
+      "low": "80",
+      "mid": "85",
+      "high": "88"
+    },
+    "base": {
+      "low": "92",
+      "mid": "96",
+      "high": "98"
+    },
+    "bull": {
+      "low": "104",
+      "mid": "112",
+      "high": "120"
+    },
+    "dataAsOfDaysAgo": 5,
+    "currentPrice": "95",
+    "buyCount": 3,
+    "sellCount": 2,
+    "allowHighUncertainty": true,
+    "expect": {
+      "derivable": true,
+      "buyAnchor": "87",
+      "sellAnchor": "110",
+      "buy": [
+        "87.00",
+        "81.78",
+        "76.87"
+      ],
+      "sell": [
+        "110.00",
+        "118.80"
+      ]
+    }
+  }
+]

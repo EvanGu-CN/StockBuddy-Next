@@ -1,0 +1,232 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * StockBuddy Next 设计系统 v2（唯一 Token 来源）
+ * 默认浅色专业金融工作台，支持 [data-theme="dark"] 一键切换中性深色。
+ * 颜色使用 RGB 三元组，便于 Tailwind 透明度修饰（如 bg-ai/15）。
+ */
+:root {
+  color-scheme: light;
+
+  --sb-ink: 255 255 255;
+  --sb-side: 247 247 248;
+  --sb-surface: 245 246 248;
+  --sb-panel: 255 255 255;
+  --sb-panel-2: 245 246 248;
+  --sb-line: 230 232 236;
+  --sb-selected: 235 236 239;
+
+  --sb-text: 31 35 41;
+  --sb-text-sub: 100 106 115;
+
+  --sb-primary: 31 35 41;
+  --sb-primary-fg: 255 255 255;
+
+  --sb-brand: 161 86 100;
+  --sb-ai: 161 86 100;
+  --sb-ai-bg: 251 244 243;
+  --sb-ai-border: 237 220 221;
+  --sb-warm-a: #fcf5f2;
+  --sb-warm-b: #f7f1f3;
+
+  --sb-up: 224 49 49;
+  --sb-down: 22 163 74;
+  --sb-info: 37 99 235;
+  --sb-success: 22 163 74;
+  --sb-warning: 217 119 6;
+  --sb-danger: 220 38 38;
+
+  --sb-font-sans: 'PingFang SC', 'Microsoft YaHei', 'Inter', system-ui, sans-serif;
+  --sb-font-mono: 'JetBrains Mono', 'Consolas', ui-monospace, monospace;
+
+  --sb-radius-control: 0.5rem;
+  --sb-radius-card: 0.75rem;
+  --sb-shadow-card: 0 1px 2px rgb(17 24 39 / 0.04);
+  --sb-shadow-pop: 0 12px 32px rgb(17 24 39 / 0.12), 0 2px 6px rgb(17 24 39 / 0.05);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --sb-ink: 19 20 24;
+  --sb-side: 25 26 32;
+  --sb-surface: 32 34 42;
+  --sb-panel: 27 28 34;
+  --sb-panel-2: 34 36 45;
+  --sb-line: 44 46 56;
+  --sb-selected: 40 42 52;
+
+  --sb-text: 240 241 244;
+  --sb-text-sub: 154 159 171;
+
+  --sb-primary: 240 241 244;
+  --sb-primary-fg: 20 21 25;
+
+  --sb-brand: 232 154 168;
+  --sb-ai: 232 154 168;
+  --sb-ai-bg: 42 31 35;
+  --sb-ai-border: 85 57 64;
+  --sb-warm-a: #241d1e;
+  --sb-warm-b: #211c24;
+
+  --sb-up: 242 92 84;
+  --sb-down: 34 197 94;
+  --sb-info: 96 165 250;
+  --sb-success: 34 197 94;
+  --sb-warning: 251 191 36;
+  --sb-danger: 242 92 84;
+
+  --sb-shadow-card: 0 2px 8px rgb(0 0 0 / 0.25);
+  --sb-shadow-pop: 0 16px 40px rgb(0 0 0 / 0.55);
+}
+
+body {
+  @apply bg-ink text-fg antialiased;
+  min-height: 100vh;
+}
+
+::selection {
+  background: rgb(var(--sb-ai) / 0.25);
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--sb-ai) / 0.75);
+  outline-offset: 2px;
+}
+
+.card {
+  @apply rounded-card border border-line bg-panel p-5 shadow-card;
+}
+
+.card-subtle {
+  @apply rounded-card border border-line bg-surface p-3;
+}
+
+.sb-hero {
+  background: linear-gradient(120deg, var(--sb-warm-a), var(--sb-warm-b));
+  @apply rounded-2xl border border-ai-border;
+}
+
+.label {
+  @apply mb-1 block text-xs font-medium text-fg-muted;
+}
+
+.input {
+  @apply min-h-[36px] w-full rounded-control border border-line bg-ink px-3 py-1.5 text-sm text-fg outline-none transition focus:border-ai focus:ring-2 focus:ring-ai/20;
+}
+
+.btn {
+  @apply inline-flex min-h-[36px] items-center justify-center gap-2 rounded-control px-3.5 py-1.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-45;
+}
+
+.btn-primary {
+  @apply btn border border-primary bg-primary text-primary-fg hover:opacity-90;
+}
+
+.btn-ghost {
+  @apply btn border border-line bg-panel text-fg hover:bg-surface;
+}
+
+.btn-ai {
+  @apply btn border border-ai-border bg-ai-bg text-ai hover:brightness-95;
+}
+
+.btn-danger {
+  @apply btn border border-danger/40 bg-danger/10 text-danger hover:bg-danger/20;
+}
+
+.pill {
+  @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold tracking-wide;
+}
+
+.table-row {
+  @apply border-b border-line transition hover:bg-surface/70;
+}
+
+/* 数字统一口径：等宽 + 表格数字对齐，金额/涨跌幅/时间优先使用。 */
+.num {
+  font-family: var(--sb-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * 浅色模式渐进兼容层（U2–U4 页面尚未逐页重写前，保障原有 slate/white 工具类高对比可读）。
+ */
+html:not([data-theme='dark']) .text-white:not(.on-dark):not(.btn-primary),
+html:not([data-theme='dark']) .text-slate-100,
+html:not([data-theme='dark']) .text-slate-200 {
+  color: rgb(var(--sb-text));
+}
+
+html:not([data-theme='dark']) .text-slate-300 {
+  color: #374151;
+}
+
+html:not([data-theme='dark']) .text-slate-400 {
+  color: rgb(var(--sb-text-sub));
+}
+
+html:not([data-theme='dark']) .text-slate-500 {
+  color: #6b7280;
+}
+
+html:not([data-theme='dark']) .text-slate-600 {
+  color: #9ca3af;
+}
+
+html:not([data-theme='dark']) .text-sky-50,
+html:not([data-theme='dark']) .text-sky-100,
+html:not([data-theme='dark']) .text-sky-200,
+html:not([data-theme='dark']) .text-sky-300 {
+  color: #0369a1;
+}
+
+html:not([data-theme='dark']) .text-emerald-50,
+html:not([data-theme='dark']) .text-emerald-200,
+html:not([data-theme='dark']) .text-emerald-300 {
+  color: #15803d;
+}
+
+html:not([data-theme='dark']) .text-amber-200,
+html:not([data-theme='dark']) .text-amber-300 {
+  color: #b45309;
+}
+
+html:not([data-theme='dark']) .text-red-50,
+html:not([data-theme='dark']) .text-red-200,
+html:not([data-theme='dark']) .text-red-300 {
+  color: #b91c1c;
+}
+
+html:not([data-theme='dark']) .text-violet-300 {
+  color: #6d28d9;
+}
+
+html:not([data-theme='dark']) .hover\:text-white:hover:not(.on-dark):not(.btn-primary) {
+  color: rgb(var(--sb-text));
+}
+
+html:not([data-theme='dark']) .bg-ink\/30,
+html:not([data-theme='dark']) .bg-ink\/40,
+html:not([data-theme='dark']) .bg-ink\/50,
+html:not([data-theme='dark']) .bg-ink\/60,
+html:not([data-theme='dark']) .bg-ink\/70 {
+  background-color: rgb(var(--sb-surface));
+}
+
+html:not([data-theme='dark']) .bg-ink\/95 {
+  background-color: rgb(var(--sb-panel));
+}
+
+html:not([data-theme='dark']) .bg-white\/5,
+html:not([data-theme='dark']) .hover\:bg-white\/5:hover,
+html:not([data-theme='dark']) .hover\:bg-white\/\[0\.03\]:hover {
+  background-color: rgb(var(--sb-surface));
+}
+
+html:not([data-theme='dark']) .bg-slate-700,
+html:not([data-theme='dark']) .bg-slate-800 {
+  background-color: rgb(var(--sb-line));
+}

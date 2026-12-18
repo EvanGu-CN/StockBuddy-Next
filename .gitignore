@@ -1,0 +1,45 @@
+# Operating System & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# Local AI IDE / Agent scratch directories
+.trae/
+.workbuddy/
+
+# Environment & Secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Java / Maven
+services/core-api/target/
+*.log
+
+# Python / Virtualenv
+.venv/
+services/ai-engine/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Frontend / Node
+apps/web/node_modules/
+apps/web/dist/
+npm-debug.log*
+
+# Runtime / Eval outputs
+services/ai-engine/eval/reports/*.md
+services/core-api/data/
+deploy/data/
+
+# Local private agent rules & docs (never commit)
+.agents/rules/local-goals.md
+GEMINI.md
+docs/private/

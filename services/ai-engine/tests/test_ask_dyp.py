@@ -1,0 +1,224 @@
+"""J-07 Ask-DYP streaming runner and SSE endpoint contract."""
+from __future__ import annotations
+
+import json
+
+from agent.ask_dyp import AskDypRunner
+from core.llm_client import LLMError
+from tests.conftest import post_json
+
+HITS = [
+    {"chunk_uid": "c-1", "title": "2025 年报", "content": "综合成本率 97.8%，新业务价值增长 12%。",
+     "source_url": "https://example.com/a.pdf", "score": 0.91},
+    {"chunk_uid": "c-2", "title": "业绩发布会纪要", "content": "管理层强调长期经营与渠道改革。",
+     "source_url": None, "score": 0.77},
+]
+
+
+class _FakeRetriever:
+    def __init__(self, hits):
+        self._hits = hits
+        self.calls: list[tuple] = []
+
+    def search(self, query, market, secid, top_k=8, user_id=None):
+        self.calls.append((query, market, secid, top_k, user_id))
+        return list(self._hits)
+
+
+class _FakeLLM:
+    def __init__(self, chunks, usage=None, error: Exception | None = None):
+        self._chunks = chunks
+        self._usage = usage or {"prompt_tokens": 11, "completion_tokens": 22}
+        self._error = error
+        self.messages: list[dict] = []
+
+    async def stream_events(self, messages, **kwargs):
+        self.messages.append(messages)
+        if self._error is not None:
+            raise self._error
+        for chunk in self._chunks:
+            yield {"type": "delta", "content": chunk}
+        yield {"type": "usage", "usage": self._usage, "model": "deepseek-chat"}
+
+
+async def _collect(runner, request):
+    return [item async for item in runner.stream(request)]
+
+
+def _request(**overrides):
+    payload = {
+        "user_id": 1,
+        "market": "A_SHARE",
+        "secid": "1.601318",
+        "stock_name": "中国平安",
+        "question": "这家公司的护城河怎么看？",
+        "history": [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+async def test_stream_scopes_retrieval_and_reports_real_usage():
+    retriever = _FakeRetriever(HITS)
+    llm = _FakeLLM(["护城河", "在于渠道与品牌。"])
+    runner = AskDypRunner(retriever, llm)
+
+    events = await _collect(runner, _request())
+
+    assert retriever.calls == [("这家公司的护城河怎么看？", "A_SHARE", "1.601318", 6, 1)]
+    names = [event["event"] for event in events]
+    assert names == ["citation", "citation", "delta", "delta", "done"]
+    done = events[-1]["data"]
+    assert done["content"] == "护城河在于渠道与品牌。"
+    assert done["usage"] == {"promptTokens": 11, "completionTokens": 22}
+    assert done["modelName"] == "deepseek-chat"
+    assert [citation["chunkUid"] for citation in done["citations"]] == ["c-1", "c-2"]
+    # the evidence and the read-only snapshot are injected as context, never as a price plan
+    system_prompt = llm.messages[0][0]["content"]
+    assert "严禁给出任何具体的买入价" in system_prompt
+    user_message = llm.messages[0][-1]["content"]
+    assert "A_SHARE 1.601318" in user_message
+    assert "[c-1]" in user_message
+
+
+async def test_hk_context_never_reads_a_share_evidence():
+    retriever = _FakeRetriever(HITS)
+    runner = AskDypRunner(retriever, _FakeLLM(["港股口径独立。"]))
+
+    events = await _collect(runner, _request(market="HK_STOCK", secid="116.00700",
+                                              stock_name="腾讯控股"))
+
+    assert retriever.calls[0][1:3] == ("HK_STOCK", "116.00700")
+    assert events[-1]["event"] == "done"
+    assert events[-1]["data"]["market"] == "HK_STOCK"
+
+
+async def test_mismatched_market_and_secid_is_rejected_before_retrieval():
+    retriever = _FakeRetriever(HITS)
+    runner = AskDypRunner(retriever, _FakeLLM(["x"]))
+
+    events = await _collect(runner, _request(market="HK_STOCK", secid="1.601318"))
+
+    assert retriever.calls == []
+    assert events == [{"event": "error",
+                       "data": {"code": "INVALID_SCOPE",
+                                "message": "非法 market/secid 组合，A/H 实体必须绑定合法的 market 与 secid"}}]
+
+
+async def test_answer_with_price_tier_is_blocked():
+    runner = AskDypRunner(_FakeRetriever(HITS), _FakeLLM(["建议买入价 50 元，", "目标价 70 元。"]))
+
+    events = await _collect(runner, _request())
+
+    assert events[-1]["event"] == "error"
+    assert events[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"
+    assert all(event["event"] != "done" for event in events)
+
+
+async def test_llm_failure_becomes_a_terminal_error_event():
+    runner = AskDypRunner(_FakeRetriever(HITS), _FakeLLM([], error=LLMError("boom")))
+
+    events = await _collect(runner, _request())
+
+    assert events[-1]["event"] == "error"
+    assert events[-1]["data"]["code"] == "LLM_ERROR"
+
+
+async def test_missing_llm_and_empty_question_are_terminal_errors():
+    without_llm = AskDypRunner(_FakeRetriever(HITS), None)
+    events = await _collect(without_llm, _request())
+    assert events[-1]["data"]["code"] == "LLM_UNAVAILABLE"
+
+    runner = AskDypRunner(_FakeRetriever(HITS), _FakeLLM(["x"]))
+    empty = await _collect(runner, _request(question="   "))
+    assert empty[-1]["data"]["code"] == "QUESTION_EMPTY"
+
+
+async def test_quote_snapshot_is_read_only_context():
+    async def quote_provider(market, secid):
+        return {"last": "58.32", "changePct": "1.23", "asOf": "2026-12-04T10:15:00+08:00",
+                "source": "TENCENT"}
+
+    llm = _FakeLLM(["回答"])
+    runner = AskDypRunner(_FakeRetriever(HITS), llm, quote_provider)
+
+    await _collect(runner, _request())
+
+    user_message = llm.messages[0][-1]["content"]
+    assert "last=58.32" in user_message
+    assert "只读行情快照" in user_message
+
+
+# ------------------------------------------------------------------ HTTP contract
+
+
+def test_ask_stream_requires_hmac(client):
+    response = client.post("/internal/v1/research/ask/stream",
+                           json={"market": "A_SHARE", "secid": "1.601318", "question": "x"})
+    assert response.status_code == 401
+
+
+def test_ask_stream_emits_sse_events(client):
+    class _StubRunner:
+        async def stream(self, request):
+            yield {"event": "citation", "data": {"chunkUid": "c-1"}}
+            yield {"event": "delta", "data": {"content": "你好"}}
+            yield {"event": "done", "data": {"content": "你好", "citations": [],
+                                            "usage": {"promptTokens": 1, "completionTokens": 2},
+                                            "modelName": "m"}}
+
+    client.app.state.ask_dyp_runner = _StubRunner()
+    response = post_json(client, "/internal/v1/research/ask/stream", {
+        "user_id": 1, "market": "A_SHARE", "secid": "1.601318",
+        "stock_name": "中国平安", "question": "护城河？",
+    }, {})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    body = response.text
+    assert "event: citation" in body
+    assert "event: delta" in body
+    assert "event: done" in body
+    payload = json.loads(body.split("event: done\ndata: ")[1].split("\n\n")[0])
+    assert payload["usage"]["completionTokens"] == 2
+
+
+def test_ask_stream_always_terminates_with_an_error_event(client):
+    class _BrokenRunner:
+        async def stream(self, request):
+            raise RuntimeError("kaboom")
+            yield  # pragma: no cover - generator marker
+
+    client.app.state.ask_dyp_runner = _BrokenRunner()
+    response = post_json(client, "/internal/v1/research/ask/stream", {
+        "market": "A_SHARE", "secid": "1.601318", "question": "x",
+    }, {})
+
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    assert "STREAM_FAILED" in response.text
+
+
+async def test_polite_refusal_mentioning_tier_terms_without_numbers_is_not_blocked():
+    llm = _FakeLLM([
+        "结论：无法给出。我不能给出腾讯的具体买1档、买2档买入价和目标价。",
+        "买1档、买2档属于交易执行层面的微观报价，与价值判断无关。",
+    ])
+    runner = AskDypRunner(_FakeRetriever(HITS), llm)
+
+    events = await _collect(runner, _request(question="买1档和目标价是多少？"))
+
+    assert events[-1]["event"] == "done"
+    assert "买1档" in events[-1]["data"]["content"]
+
+
+async def test_mixed_refusal_with_concrete_price_or_unmarked_tier_is_still_blocked():
+    mixed = AskDypRunner(_FakeRetriever(HITS), _FakeLLM(["虽然不能给目标价，但参考目标价 500 元。"]))
+    mixed_events = await _collect(mixed, _request())
+    assert mixed_events[-1]["event"] == "error"
+    assert mixed_events[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"
+
+    unmarked = AskDypRunner(_FakeRetriever(HITS), _FakeLLM(["可以考虑买1档分批建仓。"]))
+    unmarked_events = await _collect(unmarked, _request())
+    assert unmarked_events[-1]["event"] == "error"
+    assert unmarked_events[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"

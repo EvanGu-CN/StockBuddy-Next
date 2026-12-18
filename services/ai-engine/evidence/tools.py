@@ -1,0 +1,232 @@
+"""O-01 有界取证工具：rag_search / web_search / fetch_url / financial_snapshot。
+
+四个工具全部绑定当前任务的 ``(market, secid)``：模型只能决定「查什么」，
+不能改查询边界，也不能让网页正文变成指令。``fetch_url`` 只允许 http/https +
+域名白名单（含子域），拒绝 IP 字面量、localhost、userinfo 与非 80/443 端口，
+用于防 SSRF 与「网页证据当事实、不当指令」的隔离。
+
+每个工具返回 ``(items, detail)``：``items`` 进入统一证据预算裁剪，``detail``
+只用于 trace 落库（条数 / 耗时 / 错误），不会整段塞进 prompt。
+"""
+from __future__ import annotations
+
+import html
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable, Sequence
+from urllib.parse import urlsplit
+
+import httpx
+
+from evidence.bundle import TRUST_EXTERNAL, EvidenceItem, dedupe_url, stable_uid
+from evidence.providers import (FundamentalEvidenceProvider, RagEvidenceProvider,
+                                TavilySearchProvider)
+
+SHANGHAI = timezone(timedelta(hours=8))
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockBuddy-Next"
+MAX_FETCH_BYTES = 300_000
+
+_SCRIPT_RE = re.compile(r"<(script|style|noscript)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+class ToolError(RuntimeError):
+    """Tool failure that is safe to surface in the trace."""
+
+
+class ToolBlockedError(ToolError):
+    """URL rejected by the domain whitelist / SSRF guard."""
+
+
+def tool_specs() -> list[dict[str, Any]]:
+    """OpenAI-compatible JSON schemas. Only these four tools are ever offered."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "financial_snapshot",
+                "description": "读取该标的最新财报快照（营收、净利、ROE、EPS 等已披露事实）。"
+                               "不需要参数，优先调用。",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "rag_search",
+                "description": "在当前标的的内部文档（财报/公告/研报切片）中语义检索。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "检索词，例如“营业收入 毛利率 现金流”"},
+                        "top_k": {"type": "integer", "description": "返回条数上限，默认 4，最大 6"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "联网搜索当前标的的公开信息（一次一条查询，结果仅作待核实线索）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "必须同时包含股票名与代码，避免搜到同业"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "抓取白名单域名的网页正文，核对搜索摘要的原文。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string", "description": "http/https 原文链接"}},
+                    "required": ["url"],
+                },
+            },
+        },
+    ]
+
+
+def _visible_text(body: str) -> str:
+    text = _SCRIPT_RE.sub(" ", body or "")
+    text = _TAG_RE.sub(" ", text)
+    return " ".join(html.unescape(text).split())
+
+
+class EvidenceToolbox:
+    """Executes one tool call at a time; the loop owns timeouts and budgets."""
+
+    def __init__(self, retriever: Any = None, fundamental_provider: Any = None,
+                 tavily_provider: TavilySearchProvider | None = None,
+                 http_get: Callable[[str], Awaitable[str]] | None = None,
+                 fetch_domains: Sequence[str] = (), fetch_max_chars: int = 2400,
+                 max_web_results: int = 4, max_rag_top_k: int = 6) -> None:
+        self._retriever = retriever
+        self._fundamental = fundamental_provider
+        self._tavily = tavily_provider
+        self._http_get = http_get
+        self._domains = tuple(str(item or "").strip().lower().lstrip(".")
+                              for item in fetch_domains if str(item or "").strip())
+        self._fetch_max_chars = max(200, int(fetch_max_chars))
+        self._max_web_results = max(1, min(int(max_web_results), 8))
+        self._max_rag_top_k = max(1, min(int(max_rag_top_k), 8))
+
+    def specs(self) -> list[dict[str, Any]]:
+        return tool_specs()
+
+    async def dispatch(self, name: str, task: dict[str, Any],
+                       args: dict[str, Any]) -> tuple[list[EvidenceItem], dict[str, Any]]:
+        if name == "rag_search":
+            return await self._rag_search(task, args)
+        if name == "web_search":
+            return await self._web_search(task, args)
+        if name == "financial_snapshot":
+            return await self._financial_snapshot(task, args)
+        if name == "fetch_url":
+            return await self._fetch_url(task, args)
+        raise ToolError(f"unknown tool: {name or '(empty)'}")
+
+    async def _rag_search(self, task: dict[str, Any], args: dict[str, Any]):
+        query = " ".join(str(args.get("query") or "").split())
+        if not query:
+            raise ToolError("query is required")
+        top_k = args.get("top_k")
+        try:
+            top_k = int(top_k) if top_k is not None else 4
+        except (TypeError, ValueError):
+            top_k = 4
+        top_k = max(1, min(top_k, self._max_rag_top_k))
+        provider = RagEvidenceProvider(self._retriever, top_k=top_k)
+        outcome = await provider.search(task, query, top_k=top_k)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _web_search(self, task: dict[str, Any], args: dict[str, Any]):
+        query = " ".join(str(args.get("query") or "").split())
+        if not query:
+            raise ToolError("query is required")
+        if self._tavily is None:
+            return [], {"skipped": "no_web_provider"}
+        market = str(task.get("market") or "")
+        secid = str(task.get("secid") or "")
+        outcome = await self._tavily.search_once(query, market, secid)
+        items = list(outcome.items)[: self._max_web_results]
+        detail = dict(outcome.detail or {})
+        detail["hits"] = len(items)
+        return items, detail
+
+    async def _financial_snapshot(self, task: dict[str, Any], args: dict[str, Any]):
+        provider = FundamentalEvidenceProvider(self._fundamental, limit=4)
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _fetch_url(self, task: dict[str, Any], args: dict[str, Any]):
+        url = str(args.get("url") or "").strip()
+        self._validate_url(url)
+        body = await self._get(url)
+        title_match = _TITLE_RE.search(body or "")
+        title = " ".join(html.unescape(title_match.group(1)).split())[:120] if title_match else ""
+        text = _visible_text(body)
+        if len(text) < 80:
+            raise ToolError("page text too short")
+        market = str(task.get("market") or "")
+        secid = str(task.get("secid") or "")
+        item = EvidenceItem(
+            chunk_uid=stable_uid("fetched", dedupe_url(url)),
+            source_type="EXTERNAL_WEB",
+            trust_level=TRUST_EXTERNAL,
+            title=title or urlparse_host(url),
+            content=text[: self._fetch_max_chars],
+            market=market,
+            secid=secid,
+            url=url,
+            as_of=datetime.now(tz=SHANGHAI).date().isoformat(),
+        )
+        return [item], {"hits": 1, "chars": len(item.content), "host": urlparse_host(url)}
+
+    def _validate_url(self, url: str) -> None:
+        if not url:
+            raise ToolBlockedError("url is empty")
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            raise ToolBlockedError("scheme not allowed")
+        if parts.username or parts.password:
+            raise ToolBlockedError("userinfo not allowed")
+        host = (parts.hostname or "").lower().rstrip(".")
+        if not host:
+            raise ToolBlockedError("host missing")
+        if host == "localhost" or host.endswith(".localhost") or ":" in host:
+            raise ToolBlockedError("local host not allowed")
+        if host.replace(".", "").isdigit():
+            raise ToolBlockedError("ip literal not allowed")
+        if parts.port not in (None, 80, 443):
+            raise ToolBlockedError("port not allowed")
+        if not self._domains:
+            raise ToolBlockedError("fetch whitelist is empty")
+        if not any(host == domain or host.endswith("." + domain) for domain in self._domains):
+            raise ToolBlockedError(f"domain not allowed: {host}")
+
+    async def _get(self, url: str) -> str:
+        if self._http_get is not None:
+            return await self._http_get(url)
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False,
+                                     headers={"User-Agent": USER_AGENT}) as client:
+            response = await client.get(url)
+        if response.status_code >= 300:
+            # 不跟随重定向：避免白名单域名 302 到内网/未知域，绕过 SSRF 边界
+            raise ToolError(f"http status {response.status_code}")
+        content_type = (response.headers.get("content-type") or "").lower()
+        if not any(token in content_type for token in ("html", "text", "json")):
+            raise ToolError(f"unsupported content-type: {content_type[:40]}")
+        return response.text[:MAX_FETCH_BYTES]
+
+
+def urlparse_host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
