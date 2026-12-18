@@ -3,12 +3,16 @@ package com.stockbuddy.core.controller;
 import com.stockbuddy.core.common.ApiResponse;
 import com.stockbuddy.core.controller.dto.AiProfileActivateRequest;
 import com.stockbuddy.core.controller.dto.AiProfileRequest;
+import com.stockbuddy.core.controller.dto.AiProfileUpdateRequest;
 import com.stockbuddy.core.controller.dto.AiProfileView;
 import com.stockbuddy.core.security.UserContext;
 import com.stockbuddy.core.service.AiProfileService;
 import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,6 +37,18 @@ public class AiProfileController {
     @PostMapping
     public ApiResponse<AiProfileView> save(@Valid @RequestBody AiProfileRequest request) {
         return ApiResponse.ok(aiProfileService.save(UserContext.requireUserId(), request));
+    }
+
+    @PutMapping("/{id:\\d+}")
+    public ApiResponse<AiProfileView> update(@PathVariable Long id,
+                                             @Valid @RequestBody AiProfileUpdateRequest request) {
+        return ApiResponse.ok(aiProfileService.update(UserContext.requireUserId(), id, request));
+    }
+
+    @DeleteMapping("/{id:\\d+}")
+    public ApiResponse<Void> delete(@PathVariable Long id) {
+        aiProfileService.delete(UserContext.requireUserId(), id);
+        return ApiResponse.ok(null);
     }
 
     @PostMapping("/activate")

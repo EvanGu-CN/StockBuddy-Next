@@ -32,7 +32,7 @@ class FlywayMigrationTest {
                 .load()
                 .migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(24);
+        assertThat(result.migrationsExecuted).isEqualTo(25);
 
         Set<String> tables = new HashSet<>();
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
@@ -44,7 +44,7 @@ class FlywayMigrationTest {
 
         assertThat(tables).contains(
                 "users", "stocks", "stock_price_history", "ai_point_accounts", "ai_point_ledger",
-                "ai_profiles", "system_settings",
+                "ai_profiles", "search_profiles", "system_settings",
                 "ai_batches", "ai_task_items", "ai_valuations", "research_reports", "ai_outbox_events",
                 "rag_documents", "rag_chunks_meta",
                 "ai_eval_runs", "ai_eval_cases",

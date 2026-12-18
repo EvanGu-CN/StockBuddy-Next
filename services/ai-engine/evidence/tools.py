@@ -154,9 +154,12 @@ class EvidenceToolbox:
             raise ToolError("query is required")
         if self._tavily is None:
             return [], {"skipped": "no_web_provider"}
-        market = str(task.get("market") or "")
-        secid = str(task.get("secid") or "")
-        outcome = await self._tavily.search_once(query, market, secid)
+        if hasattr(self._tavily, "search_for_task"):
+            outcome = await self._tavily.search_for_task(query, task)
+        else:
+            market = str(task.get("market") or "")
+            secid = str(task.get("secid") or "")
+            outcome = await self._tavily.search_once(query, market, secid)
         items = list(outcome.items)[: self._max_web_results]
         detail = dict(outcome.detail or {})
         detail["hits"] = len(items)

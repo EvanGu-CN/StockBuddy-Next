@@ -3,7 +3,10 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { useActiveAiProfile, useDefaultAiSource, useUserSettings } from '../api/hooks'
+import type { AiProfile, SearchProfile, SearchProviderType } from '../api/types'
+import { useConfirm } from '../components/ConfirmDialog'
 import ErrorState from '../components/ErrorState'
+import Modal from '../components/Modal'
 import PageHeader from '../components/PageHeader'
 import { useToast } from '../components/Toast'
 import { formatEvalPercent } from '../components/governance/EvalPanel'
@@ -17,6 +20,53 @@ import {
   type AiSourcePreference,
   type StartupPage,
 } from '../lib/preferences'
+
+const SEARCH_PROVIDERS: Array<{
+  type: SearchProviderType
+  label: string
+  defaultBase: string
+  keyPlaceholder: string
+}> = [
+  {
+    type: 'TAVILY',
+    label: 'Tavily（推荐·财经主题）',
+    defaultBase: 'https://api.tavily.com/search',
+    keyPlaceholder: 'tvly-...',
+  },
+  {
+    type: 'BOCHA',
+    label: 'Bocha 博查（中文联网检索）',
+    defaultBase: 'https://api.bochaai.com/v1/web-search',
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    type: 'SERPER',
+    label: 'Serper（Google SERP）',
+    defaultBase: 'https://google.serper.dev/search',
+    keyPlaceholder: 'serper key...',
+  },
+  {
+    type: 'BRAVE',
+    label: 'Brave Search',
+    defaultBase: 'https://api.search.brave.com/res/v1/web/search',
+    keyPlaceholder: 'BSA...',
+  },
+]
+
+const SEARCH_PROVIDER_LABEL: Record<SearchProviderType, string> = {
+  TAVILY: 'Tavily',
+  BOCHA: 'Bocha',
+  SERPER: 'Serper',
+  BRAVE: 'Brave',
+}
+
+function defaultSearchBase(type: SearchProviderType): string {
+  return SEARCH_PROVIDERS.find((item) => item.type === type)?.defaultBase ?? 'https://api.tavily.com/search'
+}
+
+function defaultSearchKeyPlaceholder(type: SearchProviderType): string {
+  return SEARCH_PROVIDERS.find((item) => item.type === type)?.keyPlaceholder ?? 'api-key...'
+}
 
 function AlertSettingsCard() {
   const queryClient = useQueryClient()
@@ -112,9 +162,565 @@ function AlertSettingsCard() {
   )
 }
 
+function EditAiProfileModal({
+  profile,
+  onClose,
+  onUpdated,
+}: {
+  profile: AiProfile | null
+  onClose: () => void
+  onUpdated: (updated: AiProfile) => void
+}) {
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const [providerName, setProviderName] = useState('')
+  const [modelName, setModelName] = useState('')
+  const [apiBase, setApiBase] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [thinking, setThinking] = useState(true)
+  const [webSearch, setWebSearch] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (profile === null) {
+      return
+    }
+    setProviderName(profile.providerName)
+    setModelName(profile.modelName)
+    setApiBase(profile.apiBase)
+    setApiKey('')
+    setThinking(profile.thinkingEnabled)
+    setWebSearch(profile.webSearchEnabled)
+    setError(null)
+  }, [profile])
+
+  const update = useMutation({
+    mutationFn: () => {
+      if (profile === null) {
+        throw new Error('profile missing')
+      }
+      const trimmedKey = apiKey.trim()
+      return api.settings.updateProfile(profile.id, {
+        providerName,
+        apiBase,
+        modelName,
+        ...(trimmedKey !== '' ? { apiKey: trimmedKey } : {}),
+        thinkingEnabled: thinking,
+        webSearchEnabled: webSearch,
+      })
+    },
+    onSuccess: (updated) => {
+      setApiKey('')
+      setError(null)
+      toast.success(`已更新模型配置「${updated.providerName} · ${updated.modelName}」`)
+      void queryClient.invalidateQueries({ queryKey: ['ai-profiles'] })
+      onUpdated(updated)
+      onClose()
+    },
+    onError: (err) => setError(errorText(err, '更新模型配置失败')),
+  })
+
+  return (
+    <Modal open={profile !== null} title="编辑模型密钥配置" onClose={onClose} width="max-w-lg">
+      {profile !== null && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-line bg-surface/60 px-3 py-2 text-xs text-fg-muted">
+            当前密钥尾号：<span className="font-mono font-semibold text-ai">{profile.keyHint ?? '***'}</span>
+            <span className="ml-2">（不输入新密钥将保留原密文不变）</span>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div>
+              <label className="label">模型服务商</label>
+              <input className="input" value={providerName} onChange={(e) => setProviderName(e.target.value)} />
+            </div>
+            <div>
+              <label className="label">模型名称</label>
+              <input className="input" value={modelName} onChange={(e) => setModelName(e.target.value)} />
+            </div>
+            <div className="md:col-span-2">
+              <label className="label">接口地址</label>
+              <input className="input font-mono" value={apiBase} onChange={(e) => setApiBase(e.target.value)} />
+            </div>
+            <div className="md:col-span-2">
+              <label className="label">更换密钥（可选，留空则保持原密钥不变）</label>
+              <input
+                className="input font-mono"
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="留空则保持原密钥不变"
+                autoComplete="off"
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-fg">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-[rgb(var(--sb-ai))]"
+                checked={thinking}
+                onChange={(e) => setThinking(e.target.checked)}
+              />
+              开启深度思考
+            </label>
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-[rgb(var(--sb-ai))]"
+                checked={webSearch}
+                onChange={(e) => setWebSearch(e.target.checked)}
+              />
+              开启联网检索
+            </label>
+          </div>
+          {error !== null && (
+            <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+              {error}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" className="btn-ghost !text-xs" onClick={onClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn-primary !text-xs"
+              disabled={providerName.trim() === '' || modelName.trim() === '' || update.isPending}
+              onClick={() => update.mutate()}
+            >
+              {update.isPending ? '保存中…' : '保存修改'}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function EditSearchProfileModal({
+  profile,
+  onClose,
+  onUpdated,
+}: {
+  profile: SearchProfile | null
+  onClose: () => void
+  onUpdated: (updated: SearchProfile) => void
+}) {
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const [providerName, setProviderName] = useState('')
+  const [providerType, setProviderType] = useState<SearchProviderType>('TAVILY')
+  const [apiBase, setApiBase] = useState('')
+  const [searchTopic, setSearchTopic] = useState('finance')
+  const [apiKey, setApiKey] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (profile === null) {
+      return
+    }
+    setProviderName(profile.providerName)
+    setProviderType(profile.providerType)
+    setApiBase(profile.apiBase)
+    setSearchTopic(profile.searchTopic ?? 'finance')
+    setApiKey('')
+    setError(null)
+  }, [profile])
+
+  const handleTypeChange = (nextType: SearchProviderType) => {
+    const prevDefault = defaultSearchBase(providerType)
+    setProviderType(nextType)
+    if (apiBase.trim() === '' || apiBase.trim() === prevDefault) {
+      setApiBase(defaultSearchBase(nextType))
+    }
+  }
+
+  const update = useMutation({
+    mutationFn: () => {
+      if (profile === null) {
+        throw new Error('profile missing')
+      }
+      const trimmedKey = apiKey.trim()
+      return api.settings.updateSearchProfile(profile.id, {
+        providerName,
+        providerType,
+        apiBase,
+        ...(providerType === 'TAVILY' ? { searchTopic } : {}),
+        ...(trimmedKey !== '' ? { apiKey: trimmedKey } : {}),
+      })
+    },
+    onSuccess: (updated) => {
+      setApiKey('')
+      setError(null)
+      toast.success(`已更新搜索配置「${updated.providerName}」`)
+      void queryClient.invalidateQueries({ queryKey: ['search-profiles'] })
+      onUpdated(updated)
+      onClose()
+    },
+    onError: (err) => setError(errorText(err, '更新搜索配置失败')),
+  })
+
+  return (
+    <Modal open={profile !== null} title="编辑联网搜索 API 配置" onClose={onClose} width="max-w-lg">
+      {profile !== null && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-line bg-surface/60 px-3 py-2 text-xs text-fg-muted">
+            当前密钥尾号：<span className="font-mono font-semibold text-ai">{profile.keyHint ?? '***'}</span>
+            <span className="ml-2">（不输入新密钥将保留原密文不变）</span>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            <div>
+              <label className="label">配置名称</label>
+              <input className="input" value={providerName} onChange={(e) => setProviderName(e.target.value)} />
+            </div>
+            <div>
+              <label className="label">搜索服务类型</label>
+              <select
+                className="input"
+                value={providerType}
+                onChange={(e) => handleTypeChange(e.target.value as SearchProviderType)}
+              >
+                {SEARCH_PROVIDERS.map((item) => (
+                  <option key={item.type} value={item.type}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className={providerType === 'TAVILY' ? '' : 'md:col-span-2'}>
+              <label className="label">接口地址</label>
+              <input className="input font-mono" value={apiBase} onChange={(e) => setApiBase(e.target.value)} />
+            </div>
+            {providerType === 'TAVILY' && (
+              <div>
+                <label className="label">Tavily 搜索主题</label>
+                <select className="input" value={searchTopic} onChange={(e) => setSearchTopic(e.target.value)}>
+                  <option value="finance">finance（财经优先）</option>
+                  <option value="general">general（通用网页）</option>
+                  <option value="news">news（新闻资讯）</option>
+                </select>
+              </div>
+            )}
+            <div className="md:col-span-2">
+              <label className="label">更换 API Key（可选，留空则保持原密钥不变）</label>
+              <input
+                className="input font-mono"
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="留空则保持原密钥不变"
+                autoComplete="off"
+              />
+            </div>
+          </div>
+          {error !== null && (
+            <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+              {error}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" className="btn-ghost !text-xs" onClick={onClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn-primary !text-xs"
+              disabled={providerName.trim() === '' || update.isPending}
+              onClick={() => update.mutate()}
+            >
+              {update.isPending ? '保存中…' : '保存修改'}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function SearchProfilesCard() {
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const confirm = useConfirm()
+
+  const [providerName, setProviderName] = useState('tavily-main')
+  const [providerType, setProviderType] = useState<SearchProviderType>('TAVILY')
+  const [apiBase, setApiBase] = useState(defaultSearchBase('TAVILY'))
+  const [searchTopic, setSearchTopic] = useState('finance')
+  const [apiKey, setApiKey] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState<SearchProfile | null>(null)
+
+  const searchProfilesQuery = useQuery({
+    queryKey: ['search-profiles'],
+    queryFn: api.settings.listSearchProfiles,
+  })
+
+  const handleTypeChange = (nextType: SearchProviderType) => {
+    const prevDefault = defaultSearchBase(providerType)
+    setProviderType(nextType)
+    if (apiBase.trim() === '' || apiBase.trim() === prevDefault) {
+      setApiBase(defaultSearchBase(nextType))
+    }
+    if (providerName.trim() === '' || providerName === `${providerType.toLowerCase()}-main`) {
+      setProviderName(`${nextType.toLowerCase()}-main`)
+    }
+  }
+
+  const saveSearchProfile = useMutation({
+    mutationFn: () =>
+      api.settings.saveSearchProfile({
+        providerName,
+        providerType,
+        apiBase,
+        ...(providerType === 'TAVILY' ? { searchTopic } : {}),
+        apiKey,
+      }),
+    onSuccess: (profile) => {
+      setApiKey('')
+      setMessage(
+        `已保存并启用搜索配置「${profile.providerName}（${SEARCH_PROVIDER_LABEL[profile.providerType] ?? profile.providerType}）」，服务端仅回显尾号 ${profile.keyHint ?? '—'}`,
+      )
+      setError(null)
+      void queryClient.invalidateQueries({ queryKey: ['search-profiles'] })
+    },
+    onError: (err) => setError(errorText(err, '保存搜索 API 密钥失败')),
+  })
+
+  const activateSearchProfile = useMutation({
+    mutationFn: (id: number) => api.settings.activateSearchProfile(id),
+    onSuccess: (profile) => {
+      setMessage(`已启用搜索配置「${profile.providerName}（${SEARCH_PROVIDER_LABEL[profile.providerType] ?? profile.providerType}）」`)
+      setError(null)
+      void queryClient.invalidateQueries({ queryKey: ['search-profiles'] })
+    },
+    onError: (err) => setError(errorText(err, '启用搜索配置失败')),
+  })
+
+  const deactivateSearchProfile = useMutation({
+    mutationFn: (id: number) => api.settings.deactivateSearchProfile(id),
+    onSuccess: (profile) => {
+      setMessage(`已停用搜索配置「${profile.providerName}」，联网检索将回退至系统默认搜索配置`)
+      setError(null)
+      void queryClient.invalidateQueries({ queryKey: ['search-profiles'] })
+    },
+    onError: (err) => setError(errorText(err, '停用搜索配置失败')),
+  })
+
+  const deleteSearchProfile = useMutation({
+    mutationFn: (id: number) => api.settings.deleteSearchProfile(id),
+    onSuccess: (_data, id) => {
+      if (editing?.id === id) {
+        setEditing(null)
+      }
+      setMessage('已删除搜索 API 配置')
+      setError(null)
+      toast.success('已删除搜索 API 配置')
+      void queryClient.invalidateQueries({ queryKey: ['search-profiles'] })
+    },
+    onError: (err) => setError(errorText(err, '删除搜索配置失败')),
+  })
+
+  const handleDelete = async (profile: SearchProfile) => {
+    const ok = await confirm({
+      title: `删除搜索配置「${profile.providerName}」？`,
+      description: `将永久删除 ${SEARCH_PROVIDER_LABEL[profile.providerType] ?? profile.providerType} 搜索密钥（${profile.keyHint ?? '***'}）。`,
+      consequences: [
+        '删除后不可恢复，需重新填写 API Key 才能再次使用该搜索配置。',
+        profile.active
+          ? '当前配置正在生效：删除后不会自动启用其他搜索配置，将回退至系统默认搜索配置。'
+          : '仅移除该条备用搜索配置，不影响当前正在使用的搜索源。',
+      ],
+      confirmText: '确认删除',
+      danger: true,
+    })
+    if (ok) {
+      deleteSearchProfile.mutate(profile.id)
+    }
+  }
+
+  const profiles = searchProfilesQuery.data ?? []
+
+  return (
+    <section className="card space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2 className="text-base font-bold text-fg">联网搜索 API 管理</h2>
+          <p className="mt-1 text-xs text-fg-muted">
+            为估值取证与深度研报配置个人搜索引擎密钥（Tavily / Bocha / Serper / Brave）；未配置或全部停用时自动回退系统默认搜索。
+          </p>
+        </div>
+        <span className="text-[11px] text-fg-muted">密钥仅在计算服务加密保管，页面仅展示脱敏尾号</span>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <label className="label">搜索服务类型</label>
+          <select
+            className="input"
+            value={providerType}
+            onChange={(event) => handleTypeChange(event.target.value as SearchProviderType)}
+          >
+            {SEARCH_PROVIDERS.map((item) => (
+              <option key={item.type} value={item.type}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="label">配置名称</label>
+          <input className="input" value={providerName} onChange={(event) => setProviderName(event.target.value)} />
+        </div>
+        <div className={providerType === 'TAVILY' ? '' : 'lg:col-span-2'}>
+          <label className="label">接口地址</label>
+          <input className="input font-mono" value={apiBase} onChange={(event) => setApiBase(event.target.value)} />
+        </div>
+        {providerType === 'TAVILY' && (
+          <div>
+            <label className="label">Tavily 搜索主题</label>
+            <select
+              className="input"
+              value={searchTopic}
+              onChange={(event) => setSearchTopic(event.target.value)}
+            >
+              <option value="finance">finance（财经优先）</option>
+              <option value="general">general（通用网页）</option>
+              <option value="news">news（新闻资讯）</option>
+            </select>
+          </div>
+        )}
+        <div className="md:col-span-2 lg:col-span-4 flex flex-wrap items-end gap-3">
+          <div className="min-w-[240px] flex-1">
+            <label className="label">搜索 API Key（仅提交一次，加密后不可反查明文）</label>
+            <input
+              className="input font-mono"
+              type="password"
+              value={apiKey}
+              onChange={(event) => setApiKey(event.target.value)}
+              placeholder={defaultSearchKeyPlaceholder(providerType)}
+              autoComplete="off"
+            />
+          </div>
+          <button
+            type="button"
+            className="btn-primary !text-xs"
+            disabled={providerName.trim() === '' || apiKey.trim() === '' || saveSearchProfile.isPending}
+            onClick={() => saveSearchProfile.mutate()}
+          >
+            {saveSearchProfile.isPending ? '加密保存…' : '加密保存'}
+          </button>
+        </div>
+      </div>
+
+      {message !== null && (
+        <div className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
+          {message}
+        </div>
+      )}
+      {error !== null && (
+        <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+          {error}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        {searchProfilesQuery.isError && (
+          <ErrorState
+            error={searchProfilesQuery.error}
+            title="搜索 API 配置读取失败"
+            onRetry={() => void searchProfilesQuery.refetch()}
+            compact
+          />
+        )}
+        {!searchProfilesQuery.isPending && !searchProfilesQuery.isError && profiles.length === 0 && (
+          <div className="rounded-xl border border-dashed border-line bg-surface/40 px-4 py-3 text-xs text-fg-muted">
+            尚未配置个人联网搜索密钥，当前将自动使用系统内置默认搜索配置（如有）。
+          </div>
+        )}
+        {profiles.map((profile) => (
+          <div
+            key={profile.id}
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${
+              profile.active ? 'border-ai-border bg-ai-bg/60' : 'border-line bg-surface/60'
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
+                <span>{profile.providerName}</span>
+                <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10px] font-semibold text-fg-muted">
+                  {SEARCH_PROVIDER_LABEL[profile.providerType] ?? profile.providerType}
+                </span>
+                {profile.providerType === 'TAVILY' && profile.searchTopic && (
+                  <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10px] text-fg-muted">
+                    topic: {profile.searchTopic}
+                  </span>
+                )}
+                {profile.active && (
+                  <span className="rounded-full bg-ai/15 px-2 py-0.5 text-[10px] font-semibold text-ai">
+                    当前生效
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[11px] text-fg-muted">{profile.apiBase}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-right">
+              <div className="mr-1">
+                <div className="font-mono text-xs font-medium text-ai">{profile.keyHint ?? '***'}</div>
+                <div className="text-[10px] text-fg-muted">密文已保存</div>
+              </div>
+              {profile.active ? (
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                  disabled={deactivateSearchProfile.isPending}
+                  onClick={() => deactivateSearchProfile.mutate(profile.id)}
+                >
+                  停用
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                  disabled={activateSearchProfile.isPending}
+                  onClick={() => activateSearchProfile.mutate(profile.id)}
+                >
+                  设为生效
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-ghost shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                onClick={() => setEditing(profile)}
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                className="btn-danger shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                disabled={deleteSearchProfile.isPending}
+                onClick={() => void handleDelete(profile)}
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <EditSearchProfileModal
+        profile={editing}
+        onClose={() => setEditing(null)}
+        onUpdated={(updated) => setMessage(`已更新搜索配置「${updated.providerName}」`)}
+      />
+    </section>
+  )
+}
+
 export default function SettingsEvalPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
+  const confirm = useConfirm()
   const [providerName, setProviderName] = useState('deepseek')
   const [apiBase, setApiBase] = useState('https://api.deepseek.com/v1')
   const [modelName, setModelName] = useState('deepseek-chat')
@@ -123,6 +729,7 @@ export default function SettingsEvalPage() {
   const [webSearch, setWebSearch] = useState(true)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [editingProfile, setEditingProfile] = useState<AiProfile | null>(null)
 
   const pointsQuery = useQuery({ queryKey: ['points'], queryFn: api.points.summary })
   const ledgerQuery = useQuery({ queryKey: ['points-ledger'], queryFn: () => api.points.ledger(50) })
@@ -162,8 +769,41 @@ export default function SettingsEvalPage() {
     onError: (err) => setError(errorText(err, '切换失败')),
   })
 
+  const deleteProfile = useMutation({
+    mutationFn: (id: number) => api.settings.deleteProfile(id),
+    onSuccess: (_data, id) => {
+      if (editingProfile?.id === id) {
+        setEditingProfile(null)
+      }
+      setMessage('已删除模型密钥配置')
+      setError(null)
+      toast.success('已删除模型密钥配置')
+      void queryClient.invalidateQueries({ queryKey: ['ai-profiles'] })
+    },
+    onError: (err) => setError(errorText(err, '删除密钥失败')),
+  })
+
+  const handleDeleteProfile = async (profile: AiProfile) => {
+    const ok = await confirm({
+      title: `删除模型密钥「${profile.providerName} · ${profile.modelName}」？`,
+      description: `将永久移除该模型配置与已加密密钥（${profile.keyHint ?? '***'}）。`,
+      consequences: [
+        '删除后不可恢复，如需再次使用必须重新提交 API Key。',
+        profile.active
+          ? '当前配置正在生效：删除后不会自动启用其他配置，后续任务将自动回退使用站内积分（需先手动启用其他配置才能恢复自有模型）。'
+          : '仅移除该条备用配置，不影响当前正在生效的模型。',
+      ],
+      confirmText: '确认删除',
+      danger: true,
+    })
+    if (ok) {
+      deleteProfile.mutate(profile.id)
+    }
+  }
+
   const points = pointsQuery.data
   const latestEval = evalQuery.data?.[0] ?? null
+  const savedProfiles = profilesQuery.data ?? []
 
   const { profile: activeProfile } = useActiveAiProfile()
   const activeAiSource = useDefaultAiSource()
@@ -193,7 +833,7 @@ export default function SettingsEvalPage() {
     <div className="space-y-6">
       <PageHeader
         title="账号与设置"
-        subtitle="统一配置 AI 计费与模型调用方式、7 天滚动积分额度、个人密钥加密保存、价格档位提醒与启动页偏好。"
+        subtitle="统一配置 AI 计费与模型调用方式、7 天滚动积分额度、个人模型与搜索 API 密钥加密管理、价格档位提醒与启动页偏好。"
         actions={
           <Link to="/security?tab=eval" className="btn-ghost !text-xs">
             系统治理与质量评测 →
@@ -260,12 +900,16 @@ export default function SettingsEvalPage() {
               {activeAiSource === 'BYOK' ? (
                 <span className="pill bg-down/15 text-down">当前使用</span>
               ) : activeProfile === null ? (
-                <span className="pill bg-surface text-fg-muted">需先在下方配置</span>
+                <span className="pill bg-surface text-fg-muted">
+                  {savedProfiles.length > 0 ? '需先启用下方配置' : '需先在下方配置'}
+                </span>
               ) : null}
             </div>
             <p className="mt-1 text-xs leading-relaxed text-fg-muted">
               {activeProfile === null
-                ? '请先在下方填写并保存您自己的模型接口密钥，启用后即可全程免扣站内积分。'
+                ? savedProfiles.length > 0
+                  ? '您已保存模型配置，但当前无生效项。请在下方点击任意一条配置的「设为生效」即可恢复免扣积分。'
+                  : '请先在下方填写并保存您自己的模型接口密钥，启用后即可全程免扣站内积分。'
                 : `调用下方已启用的「${activeProfile.providerName} · ${activeProfile.modelName}」，不消耗站内积分。`}
             </p>
           </button>
@@ -374,26 +1018,43 @@ export default function SettingsEvalPage() {
                 compact
               />
             )}
-            {(profilesQuery.data ?? []).map((profile) => (
+            {!profilesQuery.isPending && !profilesQuery.isError && savedProfiles.length === 0 && (
+              <div className="rounded-xl border border-dashed border-line bg-surface/40 px-4 py-3 text-xs text-fg-muted">
+                尚未保存个人模型密钥。填写上方表单后即可加密保存，支持随时切换、编辑或删除。
+              </div>
+            )}
+            {savedProfiles.map((profile) => (
               <div
-                key={profile.providerName}
+                key={profile.id}
                 className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
                   profile.active ? 'border-ai-border bg-ai-bg/60' : 'border-line bg-surface/60'
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-fg">
-                    {profile.providerName} · {profile.modelName}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-fg">
+                    <span>
+                      {profile.providerName} · {profile.modelName}
+                    </span>
                     {profile.active && (
-                      <span className="ml-2 rounded-full bg-ai/15 px-2 py-0.5 text-[10px] font-semibold text-ai">
+                      <span className="rounded-full bg-ai/15 px-2 py-0.5 text-[10px] font-semibold text-ai">
                         当前生效
+                      </span>
+                    )}
+                    {profile.thinkingEnabled && (
+                      <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10px] text-fg-muted">
+                        深度思考
+                      </span>
+                    )}
+                    {profile.webSearchEnabled && (
+                      <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10px] text-fg-muted">
+                        联网检索
                       </span>
                     )}
                   </div>
                   <div className="truncate text-[11px] text-fg-muted">{profile.apiBase}</div>
                 </div>
-                <div className="flex items-center gap-3 text-right">
-                  <div>
+                <div className="flex flex-wrap items-center gap-2 text-right">
+                  <div className="mr-1">
                     <div className="font-mono text-xs font-medium text-ai">{profile.keyHint ?? '***'}</div>
                     <div className="text-[10px] text-fg-muted">密文已保存</div>
                   </div>
@@ -407,12 +1068,35 @@ export default function SettingsEvalPage() {
                       设为生效
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="btn-ghost shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                    onClick={() => setEditingProfile(profile)}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                    disabled={deleteProfile.isPending}
+                    onClick={() => void handleDeleteProfile(profile)}
+                  >
+                    删除
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         </section>
       </div>
+
+      <EditAiProfileModal
+        profile={editingProfile}
+        onClose={() => setEditingProfile(null)}
+        onUpdated={(updated) => setMessage(`已更新模型配置「${updated.providerName} · ${updated.modelName}」`)}
+      />
+
+      <SearchProfilesCard />
 
       <section className="card">
         <div className="flex flex-wrap items-start justify-between gap-3">

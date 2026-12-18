@@ -264,7 +264,9 @@ async def lifespan(app: FastAPI):
             from valuation.runner import TwoStageValuationRunner
 
             llm_client = LLMClient()
-            tavily_provider = TavilySearchProvider(settings.tavily_api_key, topic=settings.tavily_topic)
+            from core.search_provider import make_search_resolver
+            search_resolver = make_search_resolver(settings.tavily_api_key, settings.tavily_topic)
+            tavily_provider = TavilySearchProvider(settings.tavily_api_key, topic=settings.tavily_topic, config_resolver=search_resolver)
             evidence_pipeline = EvidencePipeline([
                 RagEvidenceProvider(app.state.rag_retriever),
                 FundamentalEvidenceProvider(app.state.fundamental_provider),

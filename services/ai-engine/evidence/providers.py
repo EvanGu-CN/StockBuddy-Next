@@ -1,4 +1,4 @@
-"""四类证据来源适配器：RAG / 财报快照 / 公司公告 / 联网搜索（Tavily）。
+"""四类证据来源适配器：RAG / 财报快照 / 公司公告 / 联网搜索（Tavily/Bocha/Serper/Brave）。
 
 统一契约：``async gather(task) -> EvidenceOutcome``。每个 provider 自己吞掉异常并把
 失败写进 ``detail``，绝不让单点故障中断整条估值任务（设计稿 §4/§5）。
@@ -15,6 +15,8 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
+from core.search_provider import (DEFAULT_SEARCH_ENDPOINTS, ResolvedSearchConfig,
+                                  SearchProfileError)
 from evidence.bundle import (TRUST_EXTERNAL, TRUST_FILED, TRUST_USER_DOC,
                              EvidenceItem, dedupe_url, stable_uid)
 from evidence.query_plan import build_query_plan
@@ -261,7 +263,7 @@ class AnnouncementEvidenceProvider(EvidenceProvider):
 
 
 class TavilySearchProvider(EvidenceProvider):
-    """Bounded multi-query web search (QUICK 2 / COMPREHENSIVE 4, see query_plan)."""
+    """Bounded multi-query web search supporting Tavily, Bocha, Serper, and Brave."""
 
     name = "tavily"
     timeout_seconds = 14.0
@@ -269,7 +271,8 @@ class TavilySearchProvider(EvidenceProvider):
     def __init__(self, api_key: str | None, topic: str = "finance", max_results: int = 4,
                  max_queries: int | None = None, concurrency: int = 2,
                  query_timeout_seconds: float = 8.0, timeout_seconds: float = 14.0,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 config_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedSearchConfig | None]] | None = None) -> None:
         self._api_key = _text(api_key)
         self._topic = _text(topic)
         self._max_results = max(1, min(int(max_results), 8))
@@ -279,16 +282,34 @@ class TavilySearchProvider(EvidenceProvider):
         self._query_timeout = max(1.0, float(query_timeout_seconds))
         self.timeout_seconds = max(self._query_timeout, float(timeout_seconds))
         self._transport = transport
-        self._topic_downgraded = False
+        self._config_resolver = config_resolver
 
     @property
     def enabled(self) -> bool:
-        return bool(self._api_key)
+        return bool(self._api_key) or self._config_resolver is not None
+
+    async def _resolve_config(self, task: dict[str, Any]) -> ResolvedSearchConfig | None:
+        if self._config_resolver is not None:
+            return await self._config_resolver(task)
+        if not self._api_key:
+            return None
+        return ResolvedSearchConfig(
+            provider_type="TAVILY",
+            provider_name="env-tavily",
+            api_base=DEFAULT_SEARCH_ENDPOINTS["TAVILY"],
+            api_key=self._api_key,
+            search_topic=self._topic,
+            source="ENV",
+        )
 
     async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
-        if not self.enabled:
+        try:
+            config = await self._resolve_config(task)
+        except SearchProfileError as exc:
+            return EvidenceOutcome([], {"error": exc.code})
+        if config is None or not _text(config.api_key):
             return EvidenceOutcome([], {"skipped": "no_api_key"})
-        self._topic_downgraded = False
+
         market, secid, _ = _scope(task)
         plan = build_query_plan(task, max_queries=self._max_queries)
         if not plan:
@@ -296,17 +317,19 @@ class TavilySearchProvider(EvidenceProvider):
 
         semaphore = asyncio.Semaphore(self._concurrency)
 
-        async def run_one(query: str) -> tuple[str, list[EvidenceItem], str | None]:
+        async def run_one(query: str) -> tuple[str, list[EvidenceItem], str | None, bool]:
             async with semaphore:
                 try:
-                    hits = await asyncio.wait_for(
-                        self._search(query, market, secid), timeout=self._query_timeout)
-                    return query, hits, None
+                    hits, downgraded = await asyncio.wait_for(
+                        self._search_with_config(query, market, secid, config),
+                        timeout=self._query_timeout,
+                    )
+                    return query, hits, None, downgraded
                 except asyncio.TimeoutError:
-                    return query, [], "timeout"
+                    return query, [], "timeout", False
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("tavily search failed: %s", exc)
-                    return query, [], f"{type(exc).__name__}"
+                    logger.warning("web search (%s) failed: %s", config.provider_type, exc)
+                    return query, [], f"{type(exc).__name__}", False
 
         results = await asyncio.gather(*(run_one(query) for query in plan))
         items: list[EvidenceItem] = []
@@ -314,19 +337,26 @@ class TavilySearchProvider(EvidenceProvider):
         errors: list[str] = []
         degraded = False
         seen_urls: set[str] = set()
-        for query, hits, error in results:
+        for query, hits, error, downgraded in results:
             queries.append({"query": query, "hits": len(hits), "error": error})
             if error:
                 errors.append(f"query:{error}")
+            if downgraded:
+                degraded = True
             for hit in hits:
                 key = dedupe_url(hit.url)
                 if key and key in seen_urls:
                     continue
                 seen_urls.add(key)
                 items.append(hit)
-        if getattr(self, "_topic_downgraded", False):
-            degraded = True
-        detail: dict[str, Any] = {"hits": len(items), "queries": queries, "queriesPlanned": len(plan)}
+        detail: dict[str, Any] = {
+            "hits": len(items),
+            "queries": queries,
+            "queriesPlanned": len(plan),
+            "providerType": config.provider_type,
+            "providerName": config.provider_name,
+            "source": config.source,
+        }
         if errors:
             detail["error"] = ",".join(sorted(set(errors)))
         if degraded:
@@ -334,61 +364,92 @@ class TavilySearchProvider(EvidenceProvider):
         return EvidenceOutcome(items, detail)
 
     async def search_once(self, query: str, market: str, secid: str) -> EvidenceOutcome:
-        """Single bounded query for the O-01 ``web_search`` tool (no query plan)."""
-        if not self.enabled:
+        """Single bounded query without user task context (kept for compatibility)."""
+        return await self.search_for_task(query, {"market": market, "secid": secid})
+
+    async def search_for_task(self, query: str, task: dict[str, Any]) -> EvidenceOutcome:
+        """Single bounded query for the O-01 ``web_search`` tool using task user context."""
+        try:
+            config = await self._resolve_config(task)
+        except SearchProfileError as exc:
+            return EvidenceOutcome([], {"error": exc.code})
+        if config is None or not _text(config.api_key):
             return EvidenceOutcome([], {"skipped": "no_api_key"})
+
         cleaned = " ".join(str(query or "").split())
         if not cleaned:
             return EvidenceOutcome([], {"error": "empty_query"})
-        self._topic_downgraded = False
+        market, secid, _ = _scope(task)
         try:
-            hits = await asyncio.wait_for(self._search(cleaned, market, secid),
-                                          timeout=self._query_timeout)
+            hits, downgraded = await asyncio.wait_for(
+                self._search_with_config(cleaned, market, secid, config),
+                timeout=self._query_timeout,
+            )
         except asyncio.TimeoutError:
             return EvidenceOutcome([], {"error": "timeout", "query": cleaned})
         except Exception as exc:  # noqa: BLE001
-            logger.warning("tavily tool search failed: %s", exc)
+            logger.warning("web tool search (%s) failed: %s", config.provider_type, exc)
             return EvidenceOutcome([], {"error": f"{type(exc).__name__}", "query": cleaned})
-        detail: dict[str, Any] = {"hits": len(hits), "query": cleaned}
-        if getattr(self, "_topic_downgraded", False):
+        detail: dict[str, Any] = {
+            "hits": len(hits),
+            "query": cleaned,
+            "providerType": config.provider_type,
+            "providerName": config.provider_name,
+            "source": config.source,
+        }
+        if downgraded:
             detail["degraded"] = True
         return EvidenceOutcome(hits, detail)
 
-    async def _search(self, query: str, market: str, secid: str) -> list[EvidenceItem]:
-        payload: dict[str, Any] = {
-            "api_key": self._api_key,
-            "query": query,
-            "search_depth": "basic",
-            "max_results": self._max_results,
-            "include_answer": False,
-            "include_raw_content": False,
-        }
-        if self._topic:
-            payload["topic"] = self._topic
+    async def _search_with_config(
+        self,
+        query: str,
+        market: str,
+        secid: str,
+        config: ResolvedSearchConfig,
+    ) -> tuple[list[EvidenceItem], bool]:
+        api_base = self._validate_endpoint(config.api_base)
+        ptype = config.provider_type.upper()
+        if ptype == "TAVILY":
+            return await self._search_tavily(query, market, secid, api_base, config.api_key, config.search_topic)
+        if ptype == "BOCHA":
+            return await self._search_bocha(query, market, secid, api_base, config.api_key), False
+        if ptype == "SERPER":
+            return await self._search_serper(query, market, secid, api_base, config.api_key), False
+        if ptype == "BRAVE":
+            return await self._search_brave(query, market, secid, api_base, config.api_key), False
+        raise RuntimeError(f"unsupported search provider: {ptype}")
 
-        body = await self._post(payload)
-        if body is None and self._topic:
-            # 账户/版本不支持 topic=finance 时退化为 general，只降级一次并记录
-            payload.pop("topic", None)
-            self._topic_downgraded = True
-            body = await self._post(payload)
-        if body is None:
-            raise RuntimeError("tavily request failed")
+    @staticmethod
+    def _validate_endpoint(api_base: str) -> str:
+        cleaned = _text(api_base)
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"invalid search api_base: {cleaned}")
+        return cleaned
 
+    @staticmethod
+    def _to_items(rows: list[Any], market: str, secid: str, *,
+                  url_keys: tuple[str, ...] = ("url",),
+                  title_keys: tuple[str, ...] = ("title",),
+                  content_keys: tuple[str, ...] = ("content", "snippet")) -> list[EvidenceItem]:
         today = datetime.now(tz=SHANGHAI).date().isoformat()
         items: list[EvidenceItem] = []
-        for row in body.get("results") or []:
+        for row in rows:
             if not isinstance(row, dict):
                 continue
-            url = _text(row.get("url"))
-            content = _text(row.get("content") or row.get("snippet"))
+            url = next((_text(row.get(k)) for k in url_keys if _text(row.get(k))), "")
+            content = next((_text(row.get(k)) for k in content_keys if _text(row.get(k))), "")
+            if not content and isinstance(row.get("extra_snippets"), list):
+                content = " ".join(_text(s) for s in row["extra_snippets"] if _text(s))
             if not url or not content:
                 continue
+            title = next((_text(row.get(k)) for k in title_keys if _text(row.get(k))), "") or url
             items.append(EvidenceItem(
                 chunk_uid=stable_uid("web", url),
                 source_type="EXTERNAL_WEB",
                 trust_level=TRUST_EXTERNAL,
-                title=_text(row.get("title")) or url,
+                title=title,
                 content=content,
                 market=market,
                 secid=secid,
@@ -397,9 +458,35 @@ class TavilySearchProvider(EvidenceProvider):
             ))
         return items
 
-    async def _post(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+    async def _search_tavily(self, query: str, market: str, secid: str,
+                             endpoint: str, api_key: str, topic: str) -> tuple[list[EvidenceItem], bool]:
+        payload: dict[str, Any] = {
+            "api_key": api_key,
+            "query": query,
+            "search_depth": "basic",
+            "max_results": self._max_results,
+            "include_answer": False,
+            "include_raw_content": False,
+        }
+        if topic:
+            payload["topic"] = topic
+
+        downgraded = False
+        body = await self._post_tavily(endpoint, payload)
+        if body is None and topic:
+            # 账户/版本不支持 topic=finance 时退化为 general，只降级一次并记录
+            payload.pop("topic", None)
+            downgraded = True
+            body = await self._post_tavily(endpoint, payload)
+        if body is None:
+            raise RuntimeError("tavily request failed")
+
+        items = self._to_items(list(body.get("results") or []), market, secid)
+        return items, downgraded
+
+    async def _post_tavily(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         async with httpx.AsyncClient(timeout=self._query_timeout, transport=self._transport) as client:
-            response = await client.post(TAVILY_ENDPOINT, json=payload)
+            response = await client.post(endpoint, json=payload)
         if response.status_code >= 500 or response.status_code == 429:
             raise RuntimeError(f"tavily status {response.status_code}")
         if response.status_code >= 400:
@@ -410,3 +497,66 @@ class TavilySearchProvider(EvidenceProvider):
             return response.json()
         except ValueError as exc:
             raise RuntimeError("tavily response is not json") from exc
+
+    async def _search_bocha(self, query: str, market: str, secid: str,
+                            endpoint: str, api_key: str) -> list[EvidenceItem]:
+        payload = {
+            "query": query,
+            "freshness": "noLimit",
+            "summary": True,
+            "count": self._max_results,
+        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="bocha")
+        container = body.get("data") if isinstance(body.get("data"), dict) else body
+        web_pages = (container.get("webPages") if isinstance(container, dict) else None) or {}
+        rows = web_pages.get("value") if isinstance(web_pages, dict) else []
+        return self._to_items(
+            list(rows or []), market, secid,
+            url_keys=("url",),
+            title_keys=("name", "title"),
+            content_keys=("summary", "snippet", "content"),
+        )
+
+    async def _search_serper(self, query: str, market: str, secid: str,
+                             endpoint: str, api_key: str) -> list[EvidenceItem]:
+        payload = {"q": query, "num": self._max_results}
+        headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
+        body = await self._request_json("POST", endpoint, json_body=payload, headers=headers, provider="serper")
+        rows = body.get("organic") or []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("link", "url"),
+            title_keys=("title",),
+            content_keys=("snippet", "content"),
+        )
+
+    async def _search_brave(self, query: str, market: str, secid: str,
+                            endpoint: str, api_key: str) -> list[EvidenceItem]:
+        params = {"q": query, "count": self._max_results}
+        headers = {"X-Subscription-Token": api_key, "Accept": "application/json"}
+        body = await self._request_json("GET", endpoint, params=params, headers=headers, provider="brave")
+        web = body.get("web") if isinstance(body.get("web"), dict) else {}
+        rows = web.get("results") or []
+        return self._to_items(
+            list(rows), market, secid,
+            url_keys=("url",),
+            title_keys=("title",),
+            content_keys=("description", "snippet"),
+        )
+
+    async def _request_json(self, method: str, endpoint: str, *, provider: str,
+                            json_body: dict[str, Any] | None = None,
+                            params: dict[str, Any] | None = None,
+                            headers: dict[str, str] | None = None) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=self._query_timeout, transport=self._transport) as client:
+            response = await client.request(method, endpoint, json=json_body, params=params, headers=headers)
+        if response.status_code >= 400:
+            raise RuntimeError(f"{provider} status {response.status_code}: {response.text[:160]}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"{provider} response is not json") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError(f"{provider} response must be a json object")
+        return data

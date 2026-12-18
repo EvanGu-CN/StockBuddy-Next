@@ -642,12 +642,26 @@ export interface ResearchRunDetail {
 }
 
 export interface AiProfile {
+  id: number
   providerName: string
   apiBase: string
   modelName: string
   keyHint: string | null
   thinkingEnabled: boolean
   webSearchEnabled: boolean
+  active: boolean
+  updatedAt: string | null
+}
+
+export type SearchProviderType = 'TAVILY' | 'BOCHA' | 'SERPER' | 'BRAVE'
+
+export interface SearchProfile {
+  id: number
+  providerName: string
+  providerType: SearchProviderType
+  apiBase: string
+  searchTopic: string | null
+  keyHint: string | null
   active: boolean
   updatedAt: string | null
 }

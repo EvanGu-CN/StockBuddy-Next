@@ -41,6 +41,8 @@ import type {
   RevisionView,
   ResolveResult,
   SaveNewsDigestPayload,
+  SearchProfile,
+  SearchProviderType,
   SecurityDrillResult,
   Stock,
   StockUpsert,
@@ -416,7 +418,8 @@ export const api = {
     limits: () => request<SystemLimits>('/api/v2/system/limits'),
   },
   settings: {
-    listProfiles: () => request<AiProfile[]>('/api/v2/settings/ai-profiles'),    saveProfile: (payload: {
+    listProfiles: () => request<AiProfile[]>('/api/v2/settings/ai-profiles'),
+    saveProfile: (payload: {
       providerName: string
       apiBase?: string
       modelName: string
@@ -426,6 +429,46 @@ export const api = {
     }) => request<AiProfile>('/api/v2/settings/ai-profiles', json(payload)),
     activateProfile: (providerName: string) =>
       request<AiProfile>('/api/v2/settings/ai-profiles/activate', json({ providerName })),
+    updateProfile: (
+      id: number,
+      payload: {
+        providerName: string
+        apiBase?: string
+        modelName: string
+        apiKey?: string
+        thinkingEnabled?: boolean
+        webSearchEnabled?: boolean
+      },
+    ) => request<AiProfile>(`/api/v2/settings/ai-profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    deleteProfile: (id: number) => request<void>(`/api/v2/settings/ai-profiles/${id}`, { method: 'DELETE' }),
+    listSearchProfiles: () => request<SearchProfile[]>('/api/v2/settings/search-profiles'),
+    saveSearchProfile: (payload: {
+      providerName: string
+      providerType: SearchProviderType
+      apiBase?: string
+      searchTopic?: string
+      apiKey: string
+    }) => request<SearchProfile>('/api/v2/settings/search-profiles', json(payload)),
+    updateSearchProfile: (
+      id: number,
+      payload: {
+        providerName: string
+        providerType: SearchProviderType
+        apiBase?: string
+        searchTopic?: string
+        apiKey?: string
+      },
+    ) =>
+      request<SearchProfile>(`/api/v2/settings/search-profiles/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    activateSearchProfile: (id: number) =>
+      request<SearchProfile>(`/api/v2/settings/search-profiles/${id}/activate`, { method: 'POST' }),
+    deactivateSearchProfile: (id: number) =>
+      request<SearchProfile>(`/api/v2/settings/search-profiles/${id}/deactivate`, { method: 'POST' }),
+    deleteSearchProfile: (id: number) =>
+      request<void>(`/api/v2/settings/search-profiles/${id}`, { method: 'DELETE' }),
     /** 自由格式工作区偏好（user_settings）：null 值表示删除该键。 */
     userSettings: () => request<Record<string, unknown>>('/api/v2/user/settings'),
     saveUserSettings: (settings: Record<string, unknown>) =>
