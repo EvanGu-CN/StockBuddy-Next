@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Any
 
-from rag.embedder import HashEmbedder, hash_embedding, tokenize
+from rag.embedder import HashEmbedder, bm25_tokenize, hash_embedding, tokenize
 from rag.freshness import conflict_metrics_by_chunk, detect_conflicts
 from rag.qdrant_schema import COLLECTION, EMBEDDING_DIM
 from rag.rerank import rerank_candidates
@@ -39,13 +39,14 @@ def bm25_scores(query: str, documents: list[dict[str, Any]], k1: float = 1.5,
                 b: float = 0.75) -> list[float]:
     if not documents:
         return []
-    tokenized = [tokenize(document.get("content", "")) for document in documents]
+    tokenized = [bm25_tokenize(document.get("content", ""), expand_synonyms=False)
+                 for document in documents]
     average_length = sum(len(tokens) for tokens in tokenized) / len(tokenized) or 1.0
     document_frequency: Counter[str] = Counter()
     for tokens in tokenized:
         document_frequency.update(set(tokens))
     total = len(documents)
-    query_terms = tokenize(query)
+    query_terms = bm25_tokenize(query, expand_synonyms=True)
     scores: list[float] = []
     for tokens in tokenized:
         term_frequency = Counter(tokens)

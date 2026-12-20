@@ -210,6 +210,8 @@ export default function TasksPage() {
     mutationFn: (id: string) => api.tasks.cancel(id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['tasks-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
       void queryClient.invalidateQueries({ queryKey: ['task', openId] })
       toast.success('已提交取消，未消耗积分将按规则退回')
     },
@@ -317,6 +319,8 @@ export default function TasksPage() {
     reconnects.current = 0
     const refresh = () => {
       void queryClient.invalidateQueries({ queryKey: ['tasks-page'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
       void queryClient.invalidateQueries({ queryKey: ['task', openId] })
     }
     const connect = () => {
@@ -358,6 +362,18 @@ export default function TasksPage() {
       setStreamState('idle')
     }
   }, [openId, active, queryClient, toast, visible])
+
+  const prevStatusRef = useRef<string | null>(null)
+  useEffect(() => {
+    const status = detail?.task.status ?? null
+    const prev = prevStatusRef.current
+    prevStatusRef.current = status
+    if (prev !== null && ACTIVE.has(prev) && status !== null && !ACTIVE.has(status)) {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks-page'] })
+    }
+  }, [detail?.task.status, queryClient])
 
   const batchItems = detail?.batch?.items ?? []
   const refundedItems = batchItems.filter((item) => item.refunded === true)

@@ -357,3 +357,75 @@ async def test_byok_task_without_profile_fails_with_typed_error():
     assert event["status"] == "FAILED"
     assert event["errorCode"] == "BYOK_PROFILE_MISSING"
     assert llm.calls == []
+
+
+async def test_quote_evidence_provider_emits_readonly_scale_anchor():
+    from evidence.providers import QuoteEvidenceProvider
+
+    class FakeQuotes:
+        async def fetch(self, items):
+            assert items == [{"market": "A_SHARE", "secid": "1.600519"}]
+            return {"items": [{
+                "market": "A_SHARE", "secid": "1.600519", "currency": "CNY",
+                "last": "1516.44", "pe": "23.07", "pb": "7.92",
+                "asOf": "2026-12-18T15:00:00+08:00", "source": "TENCENT",
+            }]}
+
+    outcome = await QuoteEvidenceProvider(FakeQuotes()).gather(TASK)
+    assert len(outcome.items) == 1
+    item = outcome.items[0]
+    assert item.source_type == "QUOTE"
+    assert item.as_of == "2026-12-18"
+    assert "现价=1516.44" in item.content
+    assert "市盈率(PE)=23.07" in item.content
+    assert "不得据此给出买卖分档" in item.content
+
+
+def test_prompts_include_valuation_date_and_anti_bvps_anchor_rule():
+    from valuation.prompts import build_stage1_messages, build_stage2_messages
+
+    s1 = build_stage1_messages(TASK, [])
+    assert "估值基准日:" in s1[1]["content"]
+    assert "严禁机械按 1 倍每股净资产" in s1[0]["content"]
+
+    s2 = build_stage2_messages("Stage 1 纪要", [])
+    assert "估值基准日（data_as_of 填此日期）:" in s2[1]["content"]
+    assert "bear < base < bull" in s2[0]["content"]
+
+
+async def test_task_worker_passes_cancel_check_to_runner():
+    from core.task_worker import TaskWorker
+
+    seen = {}
+
+    class CancelAwareRunner:
+        async def run(self, task, cancel_check=None):
+            seen["cancel_check"] = cancel_check
+            return {**task, "status": "SUCCEEDED"}
+
+    class FakeConsumer:
+        async def commit(self):
+            seen["committed"] = True
+
+    class FakeProducer:
+        async def send_and_wait(self, topic, value=None, key=None):
+            seen["produced"] = topic
+
+    async def cancel_fn(_batch_id):
+        return False
+
+    worker = TaskWorker(
+        CancelAwareRunner(),
+        bootstrap_servers="localhost:9092",
+        group_id="g",
+        dispatch_topic="d",
+        event_topic="e",
+        dlq_topic="dlq",
+        cancel_check=cancel_fn,
+        consumer=FakeConsumer(),
+        producer=FakeProducer(),
+    )
+    msg = type("Msg", (), {"value": json.dumps(TASK).encode("utf-8")})()
+    await worker.handle_message(msg)
+    assert seen["cancel_check"] is cancel_fn
+    assert seen["committed"] is True

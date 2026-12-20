@@ -93,10 +93,10 @@ class EvidenceLedger:
 class MultiAgentResearchRunner:
     def __init__(self, llm: Any, toolbox: Any, *,
                  max_rounds: int = 2,
-                 max_tool_calls_per_worker: int = 2,
+                 max_tool_calls_per_worker: int = 3,
                  max_tokens_per_round: int = 900,
-                 token_budget_per_worker: int = 3000,
-                 overall_timeout_seconds: float = 45.0,
+                 token_budget_per_worker: int = 4200,
+                 overall_timeout_seconds: float = 60.0,
                  clock: Callable[[], int] | None = None) -> None:
         self._llm = llm
         self._toolbox = toolbox

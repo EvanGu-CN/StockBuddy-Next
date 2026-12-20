@@ -5,6 +5,7 @@ import com.stockbuddy.core.controller.dto.AiProfileActivateRequest;
 import com.stockbuddy.core.controller.dto.AiProfileRequest;
 import com.stockbuddy.core.controller.dto.AiProfileUpdateRequest;
 import com.stockbuddy.core.controller.dto.AiProfileView;
+import com.stockbuddy.core.controller.dto.ConnectivityTestView;
 import com.stockbuddy.core.security.UserContext;
 import com.stockbuddy.core.service.AiProfileService;
 import jakarta.validation.Valid;
@@ -54,5 +55,10 @@ public class AiProfileController {
     @PostMapping("/activate")
     public ApiResponse<AiProfileView> activate(@Valid @RequestBody AiProfileActivateRequest request) {
         return ApiResponse.ok(aiProfileService.activate(UserContext.requireUserId(), request.providerName()));
+    }
+
+    @PostMapping("/{id:\\d+}/test")
+    public ApiResponse<ConnectivityTestView> test(@PathVariable Long id) {
+        return ApiResponse.ok(aiProfileService.test(UserContext.requireUserId(), id));
     }
 }

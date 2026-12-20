@@ -9,6 +9,7 @@ so a long job never triggers a rebalance storm.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 from typing import Any, Awaitable, Callable
@@ -148,7 +149,11 @@ class TaskWorker:
             if await self._cancel_check(batch_id):
                 event = self._cancelled_event(task)
             else:
-                event = await self._runner.run(task)
+                run_sig = inspect.signature(self._runner.run)
+                if "cancel_check" in run_sig.parameters:
+                    event = await self._runner.run(task, cancel_check=self._cancel_check)
+                else:
+                    event = await self._runner.run(task)
         except Exception as exc:
             event = {
                 **{key: task.get(key) for key in REQUIRED_FIELDS},

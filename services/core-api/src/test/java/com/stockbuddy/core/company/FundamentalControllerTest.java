@@ -162,7 +162,7 @@ class FundamentalControllerTest {
                 .andExpect(jsonPath("$.data.latest.currency").value("CNY"));
 
         when(aiEngineClient.fundamentals(any())).thenReturn(payload(
-                period("2026-09-30", "Q3", "608579000000", "177727000000", "15.03", "19.697", null, "9.18", "6.69")));
+                period("2026-09-30", "Q3", "HKD", "608579000000", "177727000000", "15.03", "19.697", null, "9.18", "6.69")));
         mockMvc.perform(get("/api/v2/stocks/" + hStock + "/fundamentals")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
@@ -172,6 +172,20 @@ class FundamentalControllerTest {
 
         assertThat(snapshotCount("A_SHARE", "1.601318")).isEqualTo(1);
         assertThat(snapshotCount("HK_STOCK", "116.02318")).isEqualTo(1);
+    }
+
+    @Test
+    void hkStockPreservesTradingCurrencyWhileKeepingReportCurrencyFromPeriod() throws Exception {
+        String token = registerAndLogin();
+        long hStock = createStock(token, "腾讯控股", "HK_STOCK", "116.00700");
+
+        when(aiEngineClient.fundamentals(any())).thenReturn(payload(
+                period("2026-09-30", "Q3", "CNY", "608579000000", "177727000000", "15.03", "19.697", null, "9.18", "6.69")));
+        mockMvc.perform(get("/api/v2/stocks/" + hStock + "/fundamentals")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currency").value("HKD"))
+                .andExpect(jsonPath("$.data.latest.currency").value("CNY"));
     }
 
     @Test
@@ -232,10 +246,16 @@ class FundamentalControllerTest {
     private static Map<String, Object> period(String reportDate, String reportType, String revenue,
                                               String netProfit, String roe, String eps, String bvps,
                                               String revenueYoy, String profitYoy) {
+        return period(reportDate, reportType, "CNY", revenue, netProfit, roe, eps, bvps, revenueYoy, profitYoy);
+    }
+
+    private static Map<String, Object> period(String reportDate, String reportType, String currency, String revenue,
+                                              String netProfit, String roe, String eps, String bvps,
+                                              String revenueYoy, String profitYoy) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("reportDate", reportDate);
         row.put("reportType", reportType);
-        row.put("currency", "CNY");
+        row.put("currency", currency);
         row.put("revenue", revenue);
         row.put("netProfit", netProfit);
         row.put("roe", roe);

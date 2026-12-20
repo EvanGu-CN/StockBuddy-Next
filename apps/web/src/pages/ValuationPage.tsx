@@ -5,7 +5,6 @@ import { api } from '../api/client'
 import { useDefaultAiSource } from '../api/hooks'
 import type { Batch, Market, Stock, StockCandidate, Valuation, ValuationMode } from '../api/types'
 import EmptyState from '../components/EmptyState'
-import { useConfirm } from '../components/ConfirmDialog'
 import { useCompanyDrawer } from '../components/CompanyDrawer'
 import ErrorState from '../components/ErrorState'
 import Modal from '../components/Modal'
@@ -46,9 +45,24 @@ function ComparisonTable({ left, right }: { left: Valuation; right: Valuation })
   const leftScenarios = parseScenarios(left.scenariosJson)
   const rightScenarios = parseScenarios(right.scenariosJson)
   const scenarioValue = (list: Scenario[], name: string) => {
-    const hit = list.find((item) => item.name === name)
+    const hit = list.find((item) => item.name.toLowerCase() === name)
     return hit === undefined ? EMPTY : `${formatNumber(hit.value)}（${hit.probability}%）`
   }
+  const weightedDelta =
+    left.weightedValue !== null && right.weightedValue !== null && left.currency === right.currency
+      ? right.weightedValue - left.weightedValue
+      : null
+  const weightedDeltaPct =
+    weightedDelta !== null && left.weightedValue !== null && left.weightedValue !== 0
+      ? (weightedDelta / left.weightedValue) * 100
+      : null
+  const deltaSummary =
+    weightedDelta === null
+      ? EMPTY
+      : `${weightedDelta > 0 ? '+' : ''}${formatNumber(weightedDelta)} ${right.currency}${
+          weightedDeltaPct !== null ? ` (${weightedDeltaPct > 0 ? '+' : ''}${weightedDeltaPct.toFixed(2)}%)` : ''
+        }`
+
   const rows: { label: string; left: string; right: string }[] = [
     { label: '加权现值', left: `${left.currency} ${formatNumber(left.weightedValue)}`, right: `${right.currency} ${formatNumber(right.weightedValue)}` },
     { label: 'Bear', left: scenarioValue(leftScenarios, 'bear'), right: scenarioValue(rightScenarios, 'bear') },
@@ -76,32 +90,95 @@ function ComparisonTable({ left, right }: { left: Valuation; right: Valuation })
     },
   ]
 
+  const scenarioDiffs = (['bear', 'base', 'bull'] as const).map((name) => {
+    const l = leftScenarios.find((item) => item.name.toLowerCase() === name)
+    const r = rightScenarios.find((item) => item.name.toLowerCase() === name)
+    const valDiff = l !== undefined && r !== undefined ? r.value - l.value : null
+    const probDiff = l !== undefined && r !== undefined ? r.probability - l.probability : null
+    const lText = l?.rationale?.trim() ?? ''
+    const rText = r?.rationale?.trim() ?? ''
+    return {
+      name: name[0].toUpperCase() + name.slice(1),
+      l,
+      r,
+      valDiff,
+      probDiff,
+      lText,
+      rText,
+      rationaleChanged: lText !== rText,
+    }
+  })
+
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-xs">
-        <thead>
-          <tr className="text-[11px] uppercase tracking-wider text-slate-500">
-            <th className="pb-2 pr-3">指标</th>
-            <th className="pb-2 pr-3">
-              较早 #{left.id}
-              <div className="font-normal normal-case text-slate-500">{formatDateTime(left.createdAt)}</div>
-            </th>
-            <th className="pb-2 pr-3">
-              较新 #{right.id}
-              <div className="font-normal normal-case text-slate-500">{formatDateTime(right.createdAt)}</div>
-            </th>
-          </tr>
-        </thead>
-        <tbody className="text-slate-300">
-          {rows.map((row) => (
-            <tr key={row.label} className="border-t border-line/60 align-top">
-              <td className="py-2 pr-3 text-[11px] text-slate-500">{row.label}</td>
-              <td className="py-2 pr-3 font-mono">{row.left}</td>
-              <td className="py-2 pr-3 font-mono">{row.right}</td>
+    <div className="space-y-4">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="text-[11px] uppercase tracking-wider text-fg-muted">
+              <th className="pb-2 pr-3">指标</th>
+              <th className="pb-2 pr-3">
+                较早 #{left.id}
+                <div className="font-normal normal-case text-fg-muted">{formatDateTime(left.createdAt)}</div>
+              </th>
+              <th className="pb-2 pr-3">
+                较新 #{right.id}
+                <div className="font-normal normal-case text-fg-muted">{formatDateTime(right.createdAt)}</div>
+              </th>
             </tr>
+          </thead>
+          <tbody className="text-fg">
+            <tr className="border-t border-line/60 bg-surface/60">
+              <td className="py-2 pr-3 text-[11px] font-semibold text-fg-muted">加权现值变化</td>
+              <td colSpan={2} className={`num py-2 pr-3 font-semibold ${weightedDelta === null ? 'text-fg-muted' : trendClass(weightedDelta)}`}>
+                {deltaSummary}
+              </td>
+            </tr>
+            {rows.map((row) => (
+              <tr key={row.label} className="border-t border-line/60 align-top">
+                <td className="py-2 pr-3 text-[11px] text-fg-muted">{row.label}</td>
+                <td className="num py-2 pr-3">{row.left}</td>
+                <td className="num py-2 pr-3">{row.right}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="space-y-2 border-t border-line/60 pt-3">
+        <div className="text-xs font-semibold text-fg">三情景假设与变化归因</div>
+        <div className="grid gap-2.5 md:grid-cols-3">
+          {scenarioDiffs.map((item) => (
+            <div
+              key={item.name}
+              className={`rounded-xl border p-3 text-xs ${
+                item.rationaleChanged ? 'border-ai-border bg-ai-bg/50' : 'border-line bg-surface/60'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-semibold text-fg">{item.name}</span>
+                {item.rationaleChanged && (
+                  <span className="pill bg-warning/15 text-warning">假设变化</span>
+                )}
+              </div>
+              <div className="num mt-1 text-[11px] text-fg-muted">
+                数值：{item.valDiff === null ? EMPTY : `${item.valDiff > 0 ? '+' : ''}${formatNumber(item.valDiff)} ${right.currency}`}
+                {' · '}
+                权重：{item.probDiff === null ? EMPTY : `${item.probDiff > 0 ? '+' : ''}${item.probDiff}%`}
+              </div>
+              <div className="mt-2 space-y-1.5 text-[11px] leading-relaxed">
+                <div className="rounded-lg border border-line/70 bg-panel px-2 py-1.5 text-fg-muted">
+                  <div className="font-semibold text-fg">较早 #{left.id}</div>
+                  <div className="mt-0.5 break-words">{item.lText !== '' ? item.lText : '未附假设说明'}</div>
+                </div>
+                <div className="rounded-lg border border-line/70 bg-panel px-2 py-1.5 text-fg">
+                  <div className="font-semibold text-ai">较新 #{right.id}</div>
+                  <div className="mt-0.5 break-words">{item.rText !== '' ? item.rText : '未附假设说明'}</div>
+                </div>
+              </div>
+            </div>
           ))}
-        </tbody>
-      </table>
+        </div>
+      </div>
     </div>
   )
 }
@@ -111,7 +188,6 @@ export default function ValuationPage() {
   // 批次进度 SSE 在标签页隐藏时断开，回到前台自动重连
   const visible = useDocumentVisible()
   const toast = useToast()
-  const confirm = useConfirm()
   const { openCompany } = useCompanyDrawer()
   const [searchParams] = useSearchParams()
   const [selectedIds, setSelectedIds] = useState<number[]>([])
@@ -142,6 +218,7 @@ export default function ValuationPage() {
   const [resolving, setResolving] = useState(false)
   const [historyTarget, setHistoryTarget] = useState<{ market: Market; secid: string; stockName: string } | null>(null)
   const [historySelection, setHistorySelection] = useState<number[]>([])
+  const [applyPreview, setApplyPreview] = useState<{ valuation: Valuation; stock: Stock } | null>(null)
 
   const stocksQuery = useQuery({
     queryKey: ['stocks', 'quote,decision,ai'],
@@ -300,30 +377,20 @@ export default function ValuationPage() {
       api.valuations.apply(valuationId, stockId),
     onSuccess: () => {
       toast.success('已应用到自选档位，并写入配置历史')
+      setApplyPreview(null)
       void queryClient.invalidateQueries({ queryKey: ['stocks'] })
       void queryClient.invalidateQueries({ queryKey: ['stock-history'] })
       void queryClient.invalidateQueries({ queryKey: ['valuation-history'] })
     },
-    onError: (err) => setError(errorText(err, '应用分档失败')),
+    onError: (err) => {
+      setApplyPreview(null)
+      setError(errorText(err, '应用分档失败'))
+    },
   })
 
-  /** 应用分档会覆盖自选里的启用档位，属于危险操作：先给后果说明再执行。 */
-  const requestApply = async (valuationId: number, stock: Stock) => {
-    const ok = await confirm({
-      title: `将参考分档应用到「${stock.name}」？`,
-      description: '应用后会用本次估值的参考买卖档覆盖该标的启用中的档位，并写入一条配置历史。',
-      consequences: [
-        '覆盖当前启用的买入 / 卖出档位价格，未启用的末端档位保持休眠、历史价不擦除',
-        '写入 stock_price_history，可在自选的「历史」中还原到应用前版本',
-        '只影响该标的，不改动其他自选，也不重新发起估值或扣积分',
-      ],
-      confirmText: '确认应用',
-      danger: true,
-    })
-    if (!ok) {
-      return
-    }
-    applyMutation.mutate({ valuationId, stockId: stock.id })
+  /** 应用分档会覆盖自选里的启用档位：打开逐行对照预览框，确认后再写入。 */
+  const requestApply = (valuation: Valuation, stock: Stock) => {
+    setApplyPreview({ valuation, stock })
   }
 
   const runResolve = async () => {
@@ -399,7 +466,7 @@ export default function ValuationPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6 overflow-x-hidden">
       <PageHeader
         title="AI 估值工作台"
         subtitle="联网与资料库取证 → 结构化数据校验 → 服务端精确复算；参考档位始终只读，确认后才写入自选。"
@@ -943,7 +1010,7 @@ export default function ValuationPage() {
                               disabled={stock === undefined || applyMutation.isPending}
                               onClick={() => {
                                 if (stock !== undefined) {
-                                  void requestApply(valuation.id, stock)
+                                  requestApply(valuation, stock)
                                 }
                               }}
                             >
@@ -1041,6 +1108,121 @@ export default function ValuationPage() {
             )}
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={applyPreview !== null}
+        title={applyPreview ? `应用参考分档预览 · ${applyPreview.stock.name}` : '应用参考分档预览'}
+        onClose={() => {
+          if (!applyMutation.isPending) {
+            setApplyPreview(null)
+          }
+        }}
+        width="max-w-2xl"
+      >
+        {applyPreview !== null && (() => {
+          const { valuation, stock } = applyPreview
+          const buyKeys = ['buyPrice1', 'buyPrice2', 'buyPrice3', 'buyPrice4', 'buyPrice5'] as const
+          const sellKeys = ['sellPrice1', 'sellPrice2', 'sellPrice3', 'sellPrice4', 'sellPrice5'] as const
+          const previewRows = [
+            ...buyKeys.map((key, idx) => {
+              const enabled = idx < stock.buyLevelsCount
+              const currentVal = stock[key]
+              const nextVal = valuation.referenceBuy[idx] ?? null
+              const changed = enabled && nextVal !== null && currentVal !== nextVal
+              return { label: `买 ${idx + 1} (B${idx + 1})`, side: 'buy' as const, enabled, currentVal, nextVal, changed }
+            }),
+            ...sellKeys.map((key, idx) => {
+              const enabled = idx < stock.sellLevelsCount
+              const currentVal = stock[key]
+              const nextVal = valuation.referenceSell[idx] ?? null
+              const changed = enabled && nextVal !== null && currentVal !== nextVal
+              return { label: `卖 ${idx + 1} (S${idx + 1})`, side: 'sell' as const, enabled, currentVal, nextVal, changed }
+            }),
+          ]
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="rounded-xl border border-line bg-surface p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-fg">
+                    {stock.name} · {stock.market === 'A_SHARE' ? 'A 股' : '港股'} {displayStockCode(stock.secid)}
+                  </span>
+                  <span className="num text-fg-muted">
+                    估值 #{valuation.id} · 加权现值 {valuation.currency}{' '}
+                    {valuation.weightedValue === null ? EMPTY : formatNumber(valuation.weightedValue)}
+                  </span>
+                </div>
+                <div className="mt-1 text-[11px] text-fg-muted">
+                  当前启用：买 {stock.buyLevelsCount} 档 / 卖 {stock.sellLevelsCount} 档（未启用末端档位保持休眠，历史价不擦除）
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-line">
+                <table className="w-full text-center text-xs">
+                  <thead className="border-b border-line bg-surface text-[11px] text-fg-muted">
+                    <tr>
+                      <th className="px-3 py-2 text-left">档位</th>
+                      <th className="px-3 py-2">状态</th>
+                      <th className="px-3 py-2">当前自选档位 ({stock.currency})</th>
+                      <th className="px-3 py-2">→</th>
+                      <th className="px-3 py-2">本次参考档位 ({valuation.currency})</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-fg">
+                    {previewRows.map((row) => (
+                      <tr
+                        key={row.label}
+                        className={`border-t border-line/60 ${
+                          row.changed ? 'bg-ai-bg/45' : !row.enabled ? 'bg-surface/40 text-fg-muted' : ''
+                        }`}
+                      >
+                        <td className={`px-3 py-2 text-left font-medium ${row.side === 'buy' ? 'text-down' : 'text-up'}`}>
+                          {row.label}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className={`pill ${row.enabled ? 'bg-info/15 text-info' : 'bg-surface text-fg-muted'}`}>
+                            {row.enabled ? '启用' : '休眠'}
+                          </span>
+                        </td>
+                        <td className="num px-3 py-2">{row.currentVal === null ? EMPTY : formatNumber(row.currentVal)}</td>
+                        <td className="px-2 py-2 text-fg-muted">→</td>
+                        <td className={`num px-3 py-2 ${row.changed ? 'font-bold text-ai' : ''}`}>
+                          {row.nextVal === null ? EMPTY : formatNumber(row.nextVal)}
+                          {row.changed && <span className="ml-1.5 text-[10px] font-semibold text-warning">将更新</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <ul className="space-y-1 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-fg">
+                <li>· 仅覆盖当前启用的买 / 卖档位价格；未启用的休眠档位保留原历史价不擦除。</li>
+                <li>· 将写入一条配置历史（stock_price_history），可随时在自选「历史」中还原到应用前版本。</li>
+                <li>· 只影响该标的，不重新发起估值、不消耗积分。</li>
+              </ul>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  className="btn-ghost text-xs"
+                  disabled={applyMutation.isPending}
+                  onClick={() => setApplyPreview(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn-danger text-xs"
+                  disabled={applyMutation.isPending}
+                  onClick={() => applyMutation.mutate({ valuationId: valuation.id, stockId: stock.id })}
+                >
+                  {applyMutation.isPending ? '应用中…' : '确认应用到自选'}
+                </button>
+              </div>
+            </div>
+          )
+        })()}
       </Modal>
     </div>
   )

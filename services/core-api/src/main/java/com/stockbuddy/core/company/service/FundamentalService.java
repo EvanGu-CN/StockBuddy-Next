@@ -130,7 +130,7 @@ public class FundamentalService {
             entity.setSecid(stock.getSecid());
             entity.setReportDate(reportDate);
             entity.setReportType(reportType);
-            entity.setCurrency(stock.getCurrency());
+            entity.setCurrency(normalizePeriodCurrency(period.currency(), stock.getCurrency()));
             entity.setRevenue(decimal(period.revenue()));
             entity.setNetProfit(decimal(period.netProfit()));
             entity.setRoe(decimal(period.roe()));
@@ -230,6 +230,16 @@ public class FundamentalService {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    private String normalizePeriodCurrency(String candidate, String fallback) {
+        if (candidate == null || candidate.isBlank()) {
+            return fallback;
+        }
+        String normalized = candidate.trim().toUpperCase();
+        return ("CNY".equals(normalized) || "HKD".equals(normalized) || "USD".equals(normalized))
+                ? normalized
+                : fallback;
     }
 
     private String plain(BigDecimal value) {

@@ -191,6 +191,59 @@ class FundamentalEvidenceProvider(EvidenceProvider):
         return EvidenceOutcome([item], {"hits": 1, "periods": len(lines)})
 
 
+class QuoteEvidenceProvider(EvidenceProvider):
+    """Read-only market quote snapshot used as a valuation scale anchor."""
+
+    name = "quote"
+    timeout_seconds = 3.0
+
+    _FIELDS = (
+        ("currency", "币种"),
+        ("last", "现价"),
+        ("changePct", "涨跌幅(%)"),
+        ("pe", "市盈率(PE)"),
+        ("pb", "市净率(PB)"),
+        ("dividendYield", "股息率(%)"),
+        ("marketCap", "总市值"),
+        ("asOf", "行情时点"),
+        ("source", "来源"),
+    )
+
+    def __init__(self, quote_provider: Any) -> None:
+        self._provider = quote_provider
+
+    async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
+        if self._provider is None:
+            return EvidenceOutcome([], {"skipped": "no_quote_provider"})
+        market, secid, name = _scope(task)
+        if not market or not secid:
+            return EvidenceOutcome([], {"error": "missing_scope"})
+        try:
+            result = await self._provider.fetch([{"market": market, "secid": secid}])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("quote evidence lookup failed: %s", exc)
+            return EvidenceOutcome([], {"error": f"{type(exc).__name__}"})
+
+        items_list = (result or {}).get("items") or []
+        snap = items_list[0] if items_list and isinstance(items_list[0], dict) else {}
+        if snap.get("last") in (None, ""):
+            return EvidenceOutcome([], {"error": str(snap.get("error") or "quote_unavailable")})
+
+        parts = [f"{label}={snap[key]}" for key, label in self._FIELDS if snap.get(key) not in (None, "")]
+        as_of = _text(snap.get("asOf"))[:10] or datetime.now(tz=SHANGHAI).date().isoformat()
+        item = EvidenceItem(
+            chunk_uid=stable_uid("quote", market, secid, as_of),
+            source_type="QUOTE",
+            trust_level=TRUST_FILED,
+            title=f"{name or secid} 实时行情快照",
+            content="，".join(parts) + "（只读市场参考快照，不得据此给出买卖分档）",
+            market=market,
+            secid=secid,
+            as_of=as_of,
+        )
+        return EvidenceOutcome([item], {"hits": 1, "source": snap.get("source")})
+
+
 class AnnouncementEvidenceProvider(EvidenceProvider):
     """Eastmoney announcement titles for A-share issuers (HK is reported as unsupported)."""
 
@@ -438,6 +491,13 @@ class TavilySearchProvider(EvidenceProvider):
             raise ValueError(f"invalid search api_base: {cleaned}")
         return cleaned
 
+    _LOW_QUALITY_TITLE_MARKERS = (
+        "主力资金净流出",
+        "主力资金净流入",
+        "龙虎榜资金",
+        "资金流向一览",
+    )
+
     @staticmethod
     def _to_items(rows: list[Any], market: str, secid: str, *,
                   url_keys: tuple[str, ...] = ("url",),
@@ -466,7 +526,11 @@ class TavilySearchProvider(EvidenceProvider):
                 url=url,
                 as_of=today,
             ))
-        return items
+        filtered = [
+            item for item in items
+            if not any(marker in item.title for marker in TavilySearchProvider._LOW_QUALITY_TITLE_MARKERS)
+        ]
+        return filtered or items
 
     async def _search_tavily(self, query: str, market: str, secid: str,
                              endpoint: str, api_key: str, topic: str) -> tuple[list[EvidenceItem], bool]:

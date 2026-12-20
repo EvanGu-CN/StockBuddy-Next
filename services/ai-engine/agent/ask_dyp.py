@@ -14,6 +14,7 @@ Hard rules enforced here:
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any, AsyncIterator, Awaitable, Callable
 
@@ -77,29 +78,38 @@ class AskDypRunner:
     def __init__(self, retriever: Any, llm_client: Any | None = None,
                  quote_provider: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
                  top_k: int = 6,
-                 llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None) -> None:
+                 llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None,
+                 fundamental_provider: Any | None = None) -> None:
         self._retriever = retriever
         self._llm = llm_client
         self._quote_provider = quote_provider
         self._top_k = top_k
         self._llm_resolver = llm_resolver or make_task_resolver(llm_client)
+        self._fundamental_provider = fundamental_provider
 
     async def stream(self, request: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        market = str(request.get("market") or "")
-        secid = str(request.get("secid") or "")
+        market = str(request.get("market") or "").strip()
+        secid = str(request.get("secid") or "").strip()
         question = str(request.get("question") or "").strip()
         if not question:
             yield _event("error", {"code": "QUESTION_EMPTY", "message": "问题不能为空"})
             return
-        try:
-            # raises ValueError for anything that is not a valid A/H pair
-            validate_scope(market, secid)
-        except ValueError as exc:
-            yield _event("error", {"code": "INVALID_SCOPE", "message": str(exc)})
-            return
+        unbound = market == "" and secid == ""
+        if not unbound:
+            try:
+                # raises ValueError for anything that is not a valid A/H pair
+                validate_scope(market, secid)
+            except ValueError as exc:
+                yield _event("error", {"code": "INVALID_SCOPE", "message": str(exc)})
+                return
 
-        hits = self._retrieve(question, market, secid, request.get("user_id"))
+        hits = [] if unbound else self._retrieve(question, market, secid, request.get("user_id"))
+        fundamentals_item = None if unbound else await self._fundamentals(
+            market, secid, str(request.get("stock_name") or "")
+        )
         citations = [_citation(hit) for hit in hits]
+        if fundamentals_item is not None:
+            citations.insert(0, fundamentals_item["citation"])
         for citation in citations:
             yield _event("citation", citation)
 
@@ -113,8 +123,11 @@ class AskDypRunner:
             yield _event("error", {"code": "LLM_UNAVAILABLE", "message": "未配置可用的推理模型"})
             return
 
-        quote = await self._quote(market, secid, request.get("quote_snapshot"))
-        messages = self._messages(request, market, secid, question, hits, quote)
+        quote = {} if unbound else await self._quote(market, secid, request.get("quote_snapshot"))
+        messages = self._messages(
+            request, market, secid, question, hits, quote,
+            unbound=unbound, fundamentals_line=fundamentals_item["line"] if fundamentals_item else None,
+        )
 
         parts: list[str] = []
         usage: dict[str, Any] = {}
@@ -160,8 +173,8 @@ class AskDypRunner:
             "usage": _usage(usage),
             "modelName": model_name,
             "promptVersion": PROMPT_VERSION,
-            "market": market,
-            "secid": secid,
+            "market": None if unbound else market,
+            "secid": None if unbound else secid,
         })
 
     # ------------------------------------------------------------------ internals
@@ -187,8 +200,57 @@ class AskDypRunner:
             return {}
         return dict(snapshot or {})
 
+    async def _fundamentals(self, market: str, secid: str, stock_name: str) -> dict[str, Any] | None:
+        if self._fundamental_provider is None:
+            return None
+        try:
+            snapshot = await asyncio.wait_for(
+                self._fundamental_provider.fetch(market, secid, limit=3),
+                timeout=3.0,
+            )
+        except Exception:
+            return None
+        rows = [row for row in (snapshot or {}).get("items") or [] if isinstance(row, dict)]
+        if not rows:
+            return None
+        fields = (
+            ("revenue", "营收"),
+            ("netProfit", "归母净利"),
+            ("roe", "ROE(%)"),
+            ("eps", "EPS"),
+            ("bvps", "每股净资产"),
+            ("revenueYoy", "营收同比(%)"),
+            ("profitYoy", "净利同比(%)"),
+        )
+        period_lines: list[str] = []
+        for row in rows[:3]:
+            row_currency = row.get("currency") or (snapshot or {}).get("currency") or ""
+            metrics = "，".join(
+                f"{label}={row[key]}" for key, label in fields if row.get(key) not in (None, "")
+            )
+            if metrics:
+                period_lines.append(
+                    f"{row.get('reportDate')}({row.get('reportType')}, {row_currency})：{metrics}"
+                )
+        if not period_lines:
+            return None
+        latest_date = str(rows[0].get("reportDate") or "latest")
+        uid = f"fund:{market}:{secid}:{latest_date}"
+        summary_text = "；".join(period_lines)
+        return {
+            "line": f"[{uid}] {summary_text}",
+            "citation": {
+                "chunkUid": uid,
+                "title": f"{stock_name or secid} 财报快照（最新 {latest_date}）",
+                "sourceUrl": None,
+                "score": None,
+                "snippet": summary_text[:400],
+            },
+        }
+
     def _messages(self, request: dict[str, Any], market: str, secid: str, question: str,
-                  hits: list[dict[str, Any]], quote: dict[str, Any]) -> list[dict[str, Any]]:
+                  hits: list[dict[str, Any]], quote: dict[str, Any],
+                  *, unbound: bool = False, fundamentals_line: str | None = None) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         history = request.get("history") or []
         if isinstance(history, list):
@@ -200,26 +262,34 @@ class AskDypRunner:
                 if role in ("user", "assistant") and content:
                     messages.append({"role": role, "content": content})
 
-        context_lines = [f"标的：{request.get('stock_name') or '—'}（{market} {secid}）"]
-        if quote:
-            context_lines.append(
-                "只读行情快照：" + ", ".join(
-                    f"{key}={quote.get(key)}"
-                    for key in ("last", "changePct", "pe", "pb", "dividendYield", "asOf", "source")
-                    if quote.get(key) is not None
-                )
-            )
+        if unbound:
+            context_lines = [
+                "模式：自由理念问答（未绑定单一公司上下文，聚焦价值投资原则、商业模式与风险框架讨论；"
+                "严禁编造具体公司财报数字，严禁给出任何具体买入价、卖出价、目标价或分档建议）"
+            ]
         else:
-            context_lines.append("只读行情快照：缺失（不得编造价格）")
-        if hits:
-            context_lines.append("检索到的证据（仅限该 market+secid）：")
-            for hit in hits[: self._top_k]:
+            context_lines = [f"标的：{request.get('stock_name') or '—'}（{market} {secid}）"]
+            if quote:
                 context_lines.append(
-                    f"- [{hit.get('chunk_uid') or hit.get('chunkUid') or 'unknown'}] "
-                    f"{_snippet(hit)}"
+                    "只读行情快照：" + ", ".join(
+                        f"{key}={quote.get(key)}"
+                        for key in ("last", "changePct", "pe", "pb", "dividendYield", "asOf", "source")
+                        if quote.get(key) is not None
+                    )
                 )
-        else:
-            context_lines.append("检索到的证据：无。请明确说明现有证据不足以支撑结论。")
+            else:
+                context_lines.append("只读行情快照：缺失（不得编造价格）")
+            if fundamentals_line:
+                context_lines.append(f"已披露财报快照（只读事实，引用请用方括号内ID）：\n- {fundamentals_line}")
+            if hits:
+                context_lines.append("检索到的证据（仅限该 market+secid）：")
+                for hit in hits[: self._top_k]:
+                    context_lines.append(
+                        f"- [{hit.get('chunk_uid') or hit.get('chunkUid') or 'unknown'}] "
+                        f"{_snippet(hit)}"
+                    )
+            elif not fundamentals_line:
+                context_lines.append("检索到的证据：无。请明确说明现有证据不足以支撑结论。")
 
         messages.append({"role": "user", "content": "\n".join(context_lines) + f"\n\n问题：{question}"})
         return messages
@@ -241,7 +311,7 @@ def _citation(hit: dict[str, Any]) -> dict[str, Any]:
 
 def _snippet(hit: dict[str, Any]) -> str:
     text = str(hit.get("content") or hit.get("text") or "").strip()
-    return text[:160]
+    return text[:400]
 
 
 def _usage(usage: dict[str, Any]) -> dict[str, int]:

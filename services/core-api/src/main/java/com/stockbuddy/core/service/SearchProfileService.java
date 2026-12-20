@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.stockbuddy.core.client.AiEngineClient;
 import com.stockbuddy.core.common.BusinessException;
 import com.stockbuddy.core.common.ErrorCode;
+import com.stockbuddy.core.controller.dto.ConnectivityTestView;
 import com.stockbuddy.core.controller.dto.SearchProfileRequest;
 import com.stockbuddy.core.controller.dto.SearchProfileUpdateRequest;
 import com.stockbuddy.core.controller.dto.SearchProfileView;
@@ -169,6 +170,27 @@ public class SearchProfileService {
         profileMapper.delete(new LambdaQueryWrapper<SearchProfile>()
                 .eq(SearchProfile::getId, id)
                 .eq(SearchProfile::getOwnerUserId, userId));
+    }
+
+    /** Test connectivity using only ciphertext forwarded to ai-engine; plaintext key never leaves Python. */
+    public ConnectivityTestView test(Long userId, Long id) {
+        SearchProfile profile = requireOwned(userId, id);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("provider_type", profile.getProviderType());
+        payload.put("api_base", profile.getApiBase());
+        payload.put("search_topic", profile.getSearchTopic());
+        payload.put("api_key_ciphertext", profile.getApiKeyCiphertext());
+        Map<String, Object> result;
+        try {
+            result = aiEngineClient.testSearchProfile(payload);
+        } catch (RuntimeException ex) {
+            return new ConnectivityTestView(false, 0L, "计算服务不可用：" + ex.getMessage(), 0, null);
+        }
+        boolean ok = Boolean.TRUE.equals(result != null ? result.get("ok") : null);
+        long latencyMs = result != null && result.get("latencyMs") instanceof Number n ? n.longValue() : 0L;
+        int hits = result != null && result.get("hits") instanceof Number n ? n.intValue() : 0;
+        String message = result != null && result.get("message") != null ? String.valueOf(result.get("message")) : (ok ? "连接成功" : "连接失败");
+        return new ConnectivityTestView(ok, latencyMs, message, hits, null);
     }
 
     private SearchProfile requireOwned(Long userId, Long id) {

@@ -1,6 +1,7 @@
 package com.stockbuddy.core.controller;
 
 import com.stockbuddy.core.common.ApiResponse;
+import com.stockbuddy.core.controller.dto.ConnectivityTestView;
 import com.stockbuddy.core.controller.dto.SearchProfileRequest;
 import com.stockbuddy.core.controller.dto.SearchProfileUpdateRequest;
 import com.stockbuddy.core.controller.dto.SearchProfileView;
@@ -58,5 +59,10 @@ public class SearchProfileController {
     public ApiResponse<Void> delete(@PathVariable Long id) {
         searchProfileService.delete(UserContext.requireUserId(), id);
         return ApiResponse.ok(null);
+    }
+
+    @PostMapping("/{id:\\d+}/test")
+    public ApiResponse<ConnectivityTestView> test(@PathVariable Long id) {
+        return ApiResponse.ok(searchProfileService.test(UserContext.requireUserId(), id));
     }
 }

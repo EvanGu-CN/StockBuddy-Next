@@ -13,6 +13,7 @@ import { useToast } from '../components/Toast'
 import AgentTracePanel from '../components/research/AgentTracePanel'
 import DiscoveryPanel from '../components/research/DiscoveryPanel'
 import RagIngestCard from '../components/research/RagIngestCard'
+import ReportReadingView from '../components/research/ReportReadingView'
 import ResearchSubjectBar from '../components/research/ResearchSubjectBar'
 import WatchlistNewsPanel from '../components/research/WatchlistNewsPanel'
 import { errorText } from '../lib/errors'
@@ -89,7 +90,30 @@ export default function ResearchPage() {
     staleTime: 60_000,
   })
   const documentsQuery = useQuery({ queryKey: ['rag-documents'], queryFn: api.rag.list })
-  const runsQuery = useQuery({ queryKey: ['research-runs'], queryFn: api.research.list })
+  const runsQuery = useQuery({
+    queryKey: ['research-runs'],
+    queryFn: api.research.list,
+    refetchInterval: (query) => {
+      const items = query.state.data ?? []
+      return items.some((r) => ['QUEUED', 'PENDING', 'DISPATCHED', 'RUNNING', 'CANCELLING'].includes(r.status))
+        ? 3000
+        : false
+    },
+  })
+
+  const hadActiveRunRef = useRef(false)
+  useEffect(() => {
+    const items = runsQuery.data ?? []
+    const hasActive = items.some((r) =>
+      ['QUEUED', 'PENDING', 'DISPATCHED', 'RUNNING', 'CANCELLING'].includes(r.status),
+    )
+    if (hadActiveRunRef.current && !hasActive) {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
+      void queryClient.invalidateQueries({ queryKey: ['research-library'] })
+    }
+    hadActiveRunRef.current = hasActive
+  }, [queryClient, runsQuery.data])
 
   const watchlist = watchlistQuery.data ?? []
   const documents = documentsQuery.data ?? []
@@ -213,7 +237,7 @@ export default function ResearchPage() {
   })
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5 overflow-x-hidden">
       <PageHeader
         title="深度研报与投研中心"
         subtitle="多角色协同取证、主题机会发现、自选公告动态与金融资料库分栏管理，每条核心论据附带来源引用。"
@@ -682,10 +706,19 @@ export default function ResearchPage() {
                       <div className="mt-1 text-xs text-fg-muted">问题：{report.questionText}</div>
                     )}
                     <AgentTracePanel traceJson={report.agentTraceJson} />
-                    <div
-                      className="mt-3 max-w-none space-y-2 text-sm leading-relaxed text-fg"
-                      dangerouslySetInnerHTML={{ __html: report.sanitizedHtml }}
-                    />
+                    <div className="mt-3">
+                      {report.reportMarkdown && report.reportMarkdown.trim() !== '' ? (
+                        <ReportReadingView
+                          markdown={report.reportMarkdown}
+                          citationsJson={report.citationsJson}
+                        />
+                      ) : (
+                        <div
+                          className="max-w-none space-y-2 text-sm leading-relaxed text-fg"
+                          dangerouslySetInnerHTML={{ __html: report.sanitizedHtml }}
+                        />
+                      )}
+                    </div>
                   </div>
                 ))}
                 {runDetailQuery.data.reports.length === 0 && (

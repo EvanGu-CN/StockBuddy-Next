@@ -15,6 +15,8 @@ import type {
   Batch,
   CashAccount,
   Currency,
+  ConnectivityTestResult,
+  EvalCase,
   EvalRun,
   FundamentalsView,
   Group,
@@ -398,7 +400,7 @@ export const api = {
     cancel: (batchId: string) => request<void>(`/api/v2/research/runs/${batchId}/cancel`, { method: 'POST' }),
     /** 自选动态：四行摘要逐字段取自公告原文，失败标的按条上报。 */
     watchlistNews: (perItem = 6) =>
-      request<WatchlistNewsFeed>(`/api/v2/research/watchlist-news?perItem=${perItem}`),
+      request<WatchlistNewsFeed>(`/api/v2/research/watchlist-news?perItem=${perItem}`, {}, 25_000),
     saveNewsDigest: (payload: SaveNewsDigestPayload) =>
       request<ResearchReportDetail>('/api/v2/research/watchlist-news/save', json(payload)),
     /** 发现机会：候选池 = 自选 + 研报库 + A/H 双重上市，不冒充全市场扫描。 */
@@ -441,6 +443,8 @@ export const api = {
       },
     ) => request<AiProfile>(`/api/v2/settings/ai-profiles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
     deleteProfile: (id: number) => request<void>(`/api/v2/settings/ai-profiles/${id}`, { method: 'DELETE' }),
+    testProfile: (id: number) =>
+      request<ConnectivityTestResult>(`/api/v2/settings/ai-profiles/${id}/test`, { method: 'POST' }),
     listSearchProfiles: () => request<SearchProfile[]>('/api/v2/settings/search-profiles'),
     saveSearchProfile: (payload: {
       providerName: string
@@ -469,6 +473,8 @@ export const api = {
       request<SearchProfile>(`/api/v2/settings/search-profiles/${id}/deactivate`, { method: 'POST' }),
     deleteSearchProfile: (id: number) =>
       request<void>(`/api/v2/settings/search-profiles/${id}`, { method: 'DELETE' }),
+    testSearchProfile: (id: number) =>
+      request<ConnectivityTestResult>(`/api/v2/settings/search-profiles/${id}/test`, { method: 'POST' }),
     /** 自由格式工作区偏好（user_settings）：null 值表示删除该键。 */
     userSettings: () => request<Record<string, unknown>>('/api/v2/user/settings'),
     saveUserSettings: (settings: Record<string, unknown>) =>
@@ -479,7 +485,15 @@ export const api = {
   },
   eval: {
     runs: () => request<EvalRun[]>('/api/v2/eval/runs'),
-    run: () => request<EvalRun>('/api/v2/eval/run', { method: 'POST' }),
+    cases: (runId: number) => request<EvalCase[]>(`/api/v2/eval/runs/${runId}/cases`),
+    run: (opts?: { mode?: 'DRY_RUN' | 'LIVE'; limit?: number }) => {
+      const params = new URLSearchParams()
+      if (opts?.mode) params.set('mode', opts.mode)
+      if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
+      const suffix = params.toString()
+      return request<EvalRun>(`/api/v2/eval/run${suffix ? `?${suffix}` : ''}`, { method: 'POST' })
+    },
+
   },
   security: {
     /** O-06：固定样本安全演练；drill ∈ PROMPT_INJECTION / BYOK_BOUNDARY / HMAC_REPLAY / OUTPUT_SANITIZE。 */
@@ -534,42 +548,62 @@ export async function streamAsk(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) {
-      break
+  let terminated = false
+
+  const dispatchFrame = (frame: string): boolean => {
+    let event = 'message'
+    let data = ''
+    for (const line of frame.split('\n')) {
+      if (line.startsWith('event:')) {
+        event = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
+        data += line.slice(5).trim()
+      }
     }
-    buffer += decoder.decode(value, { stream: true })
-    const frames = buffer.split('\n\n')
-    buffer = frames.pop() ?? ''
-    for (const frame of frames) {
-      let event = 'message'
-      let data = ''
-      for (const line of frame.split('\n')) {
-        if (line.startsWith('event:')) {
-          event = line.slice(6).trim()
-        } else if (line.startsWith('data:')) {
-          data += line.slice(5).trim()
+    if (data === '') {
+      return false
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(data)
+    } catch {
+      return false
+    }
+    if (event === 'delta') {
+      handlers.onDelta?.((parsed as { content?: string }).content ?? '')
+    } else if (event === 'citation') {
+      handlers.onCitation?.(parsed as AskCitation)
+    } else if (event === 'done') {
+      handlers.onDone?.(parsed as AskDonePayload)
+      return true
+    } else if (event === 'error') {
+      handlers.onError?.(parsed as AskErrorPayload)
+      return true
+    }
+    return false
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (value !== undefined) {
+        buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n')
+      } else if (done) {
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n')
+      }
+      const frames = buffer.split('\n\n')
+      buffer = done ? '' : (frames.pop() ?? '')
+      for (const frame of frames) {
+        if (frame.trim() !== '' && dispatchFrame(frame)) {
+          terminated = true
+          break
         }
       }
-      if (data === '') {
-        continue
-      }
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(data)
-      } catch {
-        continue
-      }
-      if (event === 'delta') {
-        handlers.onDelta?.((parsed as { content?: string }).content ?? '')
-      } else if (event === 'citation') {
-        handlers.onCitation?.(parsed as AskCitation)
-      } else if (event === 'done') {
-        handlers.onDone?.(parsed as AskDonePayload)
-      } else if (event === 'error') {
-        handlers.onError?.(parsed as AskErrorPayload)
+      if (terminated || done) {
+        break
       }
     }
+  } finally {
+    void reader.cancel().catch(() => {})
   }
 }

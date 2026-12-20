@@ -545,7 +545,7 @@ export default function ResearchLibraryPage() {
           </div>
         </section>
 
-        <section className="card xl:col-span-3">
+        <section className="card xl:col-span-3 xl:sticky xl:top-20 xl:self-start xl:max-h-[calc(100vh-6rem)] xl:overflow-y-auto">
           {selectedReportId === 0 && selectedValuationId === 0 && (
             <EmptyState title="未选择成果" description="选择左侧成果查看研报正文与版本历史，或查看估值的三情景与证据链。" />
           )}
@@ -585,9 +585,18 @@ export default function ResearchLibraryPage() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-fg">{detail.title}</h2>
-                  <div className="num mt-1 text-xs text-fg-muted">
-                    {SOURCE_LABELS[detail.sourceType] ?? detail.sourceType} · {marketDisplay(detail.market)} · {displayStockCode(detail.secid)} ·
-                    当前版本 v{detail.currentRevisionNo ?? EMPTY} · {formatDateTime(detail.createdAt)}
+                  <div className="num mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+                    <span>
+                      {SOURCE_LABELS[detail.sourceType] ?? detail.sourceType} · {marketDisplay(detail.market)} · {displayStockCode(detail.secid)} ·
+                      查看版本 v{(shownRevision?.revisionNo ?? detail.currentRevisionNo) ?? EMPTY} · {formatDateTime(detail.createdAt)}
+                    </span>
+                    {(shownRevision?.revisionNo ?? detail.currentRevisionNo) !== null &&
+                      detail.currentRevisionNo !== null &&
+                      (shownRevision?.revisionNo ?? detail.currentRevisionNo) !== detail.currentRevisionNo && (
+                        <span className="pill bg-warning/15 text-warning">
+                          历史版本（最新 v{detail.currentRevisionNo}）
+                        </span>
+                      )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

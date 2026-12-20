@@ -9,7 +9,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -62,46 +64,67 @@ def normalize_hkex_time(value: Any) -> str | None:
 
 
 class WatchlistNewsProvider:
-    def __init__(self, cninfo: CninfoFilings | None = None, hkex: HkexFilings | None = None) -> None:
+    def __init__(self, cninfo: CninfoFilings | None = None, hkex: HkexFilings | None = None,
+                 *, per_item_timeout_seconds: float = 4.0,
+                 cache_ttl_seconds: float = 60.0) -> None:
         self._cninfo = cninfo or CninfoFilings()
         self._hkex = hkex or HkexFilings()
+        self._per_item_timeout = max(0.2, float(per_item_timeout_seconds))
+        self._cache_ttl = max(0.0, float(cache_ttl_seconds))
+        self._cache: dict[tuple[str, str, int], tuple[float, list[dict[str, Any]]]] = {}
 
     async def fetch(self, items: list[dict[str, Any]],
                     per_item: int = DEFAULT_PER_ITEM) -> dict[str, Any]:
         limit = max(1, min(int(per_item or DEFAULT_PER_ITEM), MAX_PER_ITEM))
         selected = items[:MAX_ITEMS]
-        collected: list[dict[str, Any]] = []
-        failures: list[dict[str, Any]] = []
         skipped = max(0, len(items) - len(selected))
 
-        for item in selected:
+        async def fetch_one(item: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
             market = str(item.get("market") or "").strip()
             secid = str(item.get("secid") or "").strip()
             stock_name = str(item.get("stockName") or "").strip()
             if not market or not secid:
-                failures.append({"secid": secid, "stockName": stock_name,
-                                 "reason": "market/secid 缺失"})
-                continue
+                return [], {"secid": secid, "stockName": stock_name, "reason": "market/secid 缺失"}
+
+            cache_key = (market, secid, limit)
+            now = time.monotonic()
+            if self._cache_ttl > 0 and cache_key in self._cache:
+                expires_at, cached_rows = self._cache[cache_key]
+                if now < expires_at:
+                    return [{**row, "stockName": stock_name} for row in cached_rows], None
+
             try:
                 if market == "A_SHARE":
-                    rows = await self._cninfo.fetch_feed(secid, limit=limit)
+                    coro = self._cninfo.fetch_feed(secid, limit=limit)
                 elif market == "HK_STOCK":
-                    rows = await self._hkex_feed(secid, limit)
+                    coro = self._hkex_feed(secid, limit)
                 else:
-                    rows = []
+                    return [], {"secid": secid, "stockName": stock_name,
+                                "reason": "source_unavailable_or_empty"}
+                rows = await asyncio.wait_for(coro, timeout=self._per_item_timeout)
+            except asyncio.TimeoutError:
+                logger.warning("watchlist news timed out for %s", secid)
+                return [], {"secid": secid, "stockName": stock_name, "reason": "upstream_timeout"}
             except ValueError as exc:
-                failures.append({"secid": secid, "stockName": stock_name, "reason": str(exc)})
-                continue
+                return [], {"secid": secid, "stockName": stock_name, "reason": str(exc)}
             except Exception as exc:  # 单只失败不拖累整条流
                 logger.warning("watchlist news failed for %s: %s", secid, exc)
-                failures.append({"secid": secid, "stockName": stock_name, "reason": "upstream_error"})
-                continue
+                return [], {"secid": secid, "stockName": stock_name, "reason": "upstream_error"}
+
             if not rows:
-                failures.append({"secid": secid, "stockName": stock_name,
-                                 "reason": "source_unavailable_or_empty"})
-                continue
-            for row in rows:
-                collected.append({**row, "stockName": stock_name})
+                return [], {"secid": secid, "stockName": stock_name,
+                            "reason": "source_unavailable_or_empty"}
+            if self._cache_ttl > 0:
+                self._cache[cache_key] = (now + self._cache_ttl, list(rows))
+            return [{**row, "stockName": stock_name} for row in rows], None
+
+        outcomes = await asyncio.gather(*(fetch_one(item) for item in selected))
+        collected: list[dict[str, Any]] = []
+        failures: list[dict[str, Any]] = []
+        for rows, failure in outcomes:
+            collected.extend(rows)
+            if failure is not None:
+                failures.append(failure)
 
         collected.sort(key=lambda row: (row.get("publishedAt") or "", row.get("title") or ""),
                        reverse=True)

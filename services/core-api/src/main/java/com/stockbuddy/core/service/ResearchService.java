@@ -123,7 +123,9 @@ public class ResearchService {
         String traceId = currentTraceId();
         boolean byok = "BYOK".equalsIgnoreCase(request.aiSource());
         String aiSource = byok ? "BYOK" : "SITE";
-        int charged = pointLedgerService.charge(userId, unitPoints, batchId, "batch:" + batchId, byok);
+        int charged = pointLedgerService.charge(
+                userId, unitPoints, batchId, "batch:" + batchId, byok,
+                "BATCH_CHARGE", "深度研报扣费 " + unitPoints + " 积分");
 
         AiBatch batch = new AiBatch();
         batch.setBatchId(batchId);

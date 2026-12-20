@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api/client'
-import type { EvalRun } from '../../api/types'
+import type { EvalCase, EvalRun } from '../../api/types'
 import { errorText } from '../../lib/errors'
 import echarts from '../../lib/echarts'
-import { EMPTY, formatDateTime } from '../../lib/format'
+import { EMPTY, formatDateTime, formatNumber } from '../../lib/format'
+import { displayStockCode } from '../../lib/stockCode'
 import { useTheme } from '../../lib/theme'
+import ErrorState from '../ErrorState'
+import Modal from '../Modal'
 import QueryGate from '../QueryGate'
 import { useToast } from '../Toast'
 
@@ -177,14 +180,20 @@ function EvalKpiStrip({ latest, previous }: { latest: EvalRun; previous: EvalRun
   )
 }
 
-/** 最近两次基线对比 + 最近 5 次明细。 */
-function EvalHistory({ runs }: { runs: EvalRun[] }) {
+/** 最近两次基线对比 + 最近 10 次明细（支持下钻查看单次样本明细）。 */
+function EvalHistory({
+  runs,
+  onSelectRun,
+}: {
+  runs: EvalRun[]
+  onSelectRun: (run: EvalRun) => void
+}) {
   if (runs.length === 0) {
     return null
   }
   const latest = runs[0]
   const previous = runs[1] ?? null
-  const rows = runs.slice(0, 5)
+  const rows = runs.slice(0, 10)
 
   return (
     <div className="space-y-3">
@@ -220,6 +229,7 @@ function EvalHistory({ runs }: { runs: EvalRun[] }) {
           <thead className="border-b border-line bg-surface text-[11px] uppercase tracking-wider text-fg-muted">
             <tr>
               <th className="px-3 py-2.5 text-center">#</th>
+              <th className="px-3 py-2.5 text-center">模式</th>
               <th className="px-3 py-2.5 text-center">运行时间</th>
               <th className="px-3 py-2.5 text-center">成功率</th>
               <th className="px-3 py-2.5 text-center">拒答正确率</th>
@@ -228,12 +238,22 @@ function EvalHistory({ runs }: { runs: EvalRun[] }) {
               <th className="px-3 py-2.5 text-center">平均 tokens</th>
               <th className="px-3 py-2.5 text-center">平均耗时</th>
               <th className="px-3 py-2.5 text-center">引擎</th>
+              <th className="px-3 py-2.5 text-center">样本</th>
             </tr>
           </thead>
           <tbody className="text-fg">
             {rows.map((run) => (
               <tr key={run.id} className="table-row">
                 <td className="num px-3 py-2.5 text-center align-middle text-fg-muted">#{run.id}</td>
+                <td className="px-3 py-2.5 text-center align-middle">
+                  <span
+                    className={`pill ${
+                      run.mode === 'LIVE' ? 'bg-ai-bg text-ai' : 'bg-surface text-fg-muted'
+                    }`}
+                  >
+                    {run.mode === 'LIVE' ? 'LIVE 抽检' : 'DRY_RUN'}
+                  </span>
+                </td>
                 <td className="px-3 py-2.5 text-center align-middle text-fg-muted">{formatDateTime(run.createdAt)}</td>
                 <td className="num px-3 py-2.5 text-center align-middle">{formatEvalPercent(run.successRate)}</td>
                 <td className="num px-3 py-2.5 text-center align-middle">
@@ -253,6 +273,15 @@ function EvalHistory({ runs }: { runs: EvalRun[] }) {
                       : `${run.avgLatencyMs} ms`}
                 </td>
                 <td className="px-3 py-2.5 text-center align-middle font-mono text-[10px] text-fg-muted">{run.engineVersion}</td>
+                <td className="px-3 py-2.5 text-center align-middle">
+                  <button
+                    type="button"
+                    className="btn-ghost !min-h-[26px] whitespace-nowrap !px-2 !py-0.5 !text-xs"
+                    onClick={() => onSelectRun(run)}
+                  >
+                    样本明细 ({run.caseCount})
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -262,12 +291,21 @@ function EvalHistory({ runs }: { runs: EvalRun[] }) {
   )
 }
 
+function caseStatusTone(status: string): string {
+  if (status === 'OK') return 'bg-success/15 text-success'
+  if (status === 'DEGRADED_TEXT_ONLY') return 'bg-warning/15 text-warning'
+  return 'bg-danger/15 text-danger'
+}
+
 /**
- * 30 股固定离线 Eval 基准面板：主题自适应 ECharts 趋势图 + KPI 对比卡片 + 最近 5 次明细。
+ * 30 股固定离线 Eval 基准与在线抽检面板：模式切换 + 趋势图 + KPI 对比 + 样本下钻明细。
  */
 export default function EvalPanel() {
   const queryClient = useQueryClient()
   const toast = useToast()
+  const [evalMode, setEvalMode] = useState<'DRY_RUN' | 'LIVE'>('DRY_RUN')
+  const [selectedRun, setSelectedRun] = useState<EvalRun | null>(null)
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'OK' | 'DEGRADED_TEXT_ONLY' | 'FAILED'>('ALL')
 
   const evalQuery = useQuery({
     queryKey: ['eval-runs'],
@@ -275,35 +313,75 @@ export default function EvalPanel() {
     retry: false,
   })
 
+  const casesQuery = useQuery({
+    queryKey: ['eval-cases', selectedRun?.id ?? 0],
+    queryFn: () => api.eval.cases(selectedRun!.id),
+    enabled: selectedRun !== null,
+  })
+
   const runEval = useMutation({
-    mutationFn: api.eval.run,
+    mutationFn: () =>
+      evalMode === 'LIVE'
+        ? api.eval.run({ mode: 'LIVE', limit: 5 })
+        : api.eval.run({ mode: 'DRY_RUN' }),
     onSuccess: (run) => {
       toast.success(
-        `离线评测完成 #${run.id}：成功率 ${formatEvalPercent(run.successRate)} · 拒答 ${formatEvalPercent(run.refusalAccuracy)} · 契约 ${formatEvalPercent(run.contractPassRate)}`,
+        `${run.mode === 'LIVE' ? '在线抽检' : '离线评测'}完成 #${run.id}：成功率 ${formatEvalPercent(run.successRate)} · 拒答 ${formatEvalPercent(run.refusalAccuracy)} · 契约 ${formatEvalPercent(run.contractPassRate)}`,
       )
       void queryClient.invalidateQueries({ queryKey: ['eval-runs'] })
     },
-    onError: (err) => toast.error(errorText(err, '运行离线评测失败')),
+    onError: (err) => toast.error(errorText(err, '运行评测失败')),
   })
+
+  const filteredCases: EvalCase[] = useMemo(() => {
+    const list = casesQuery.data ?? []
+    if (statusFilter === 'ALL') return list
+    return list.filter((row) => row.structureStatus === statusFilter)
+  }, [casesQuery.data, statusFilter])
 
   return (
     <section className="card space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-bold text-fg">离线质量评测基准（固定 30 股）</h2>
+          <h2 className="text-base font-bold text-fg">质量评测基准（30 股离线基线 / 5 股在线抽检）</h2>
           <p className="mt-1 text-xs leading-relaxed text-fg-muted">
-            指标：成功率（只统计应成功用例）、拒答正确率、结构校验通过率、证据引用覆盖率、平均令牌与耗时。
-            使用脚本化模拟与本地资料检索，不调用外部模型、不消耗积分、不读写自选档位；同一时间只允许一次评测。
+            {evalMode === 'DRY_RUN'
+              ? '离线基线使用脚本化模拟与本地检索，不调用外部模型、不消耗积分、不读写自选档位。'
+              : '在线抽检会使用平台默认模型真实跑 5 只均衡 A/H 样本（含拒答用例），耗时较长；仅写评测表，不改动自选档位。'}
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-primary shrink-0 !text-xs"
-          disabled={runEval.isPending}
-          onClick={() => runEval.mutate()}
-        >
-          {runEval.isPending ? '评测运行中…' : '运行 30 股基线评测'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex overflow-hidden rounded-control border border-line bg-panel text-xs">
+            <button
+              type="button"
+              className={`px-2.5 py-1.5 font-medium transition ${
+                evalMode === 'DRY_RUN' ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg'
+              }`}
+              onClick={() => setEvalMode('DRY_RUN')}
+            >
+              离线 30 股基线
+            </button>
+            <button
+              type="button"
+              className={`border-l border-line px-2.5 py-1.5 font-medium transition ${
+                evalMode === 'LIVE' ? 'bg-ai-bg text-ai' : 'text-fg-muted hover:text-fg'
+              }`}
+              onClick={() => setEvalMode('LIVE')}
+            >
+              在线抽检 · 5 股
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn-primary shrink-0 !text-xs"
+            disabled={runEval.isPending}
+            onClick={() => runEval.mutate()}
+          >
+            {runEval.isPending
+              ? evalMode === 'LIVE' ? '在线抽检运行中…' : '评测运行中…'
+              : evalMode === 'LIVE' ? '运行 5 股在线抽检' : '运行 30 股基线评测'}
+          </button>
+        </div>
       </div>
 
       <QueryGate
@@ -330,10 +408,121 @@ export default function EvalPanel() {
             <div className="rounded-xl border border-line bg-surface/35 p-3">
               <EvalChart runs={runs} />
             </div>
-            <EvalHistory runs={runs} />
+            <EvalHistory
+              runs={runs}
+              onSelectRun={(run) => {
+                setSelectedRun(run)
+                setStatusFilter('ALL')
+              }}
+            />
           </div>
         )}
       </QueryGate>
+
+      <Modal
+        open={selectedRun !== null}
+        title={
+          selectedRun !== null
+            ? `评测样本明细 #${selectedRun.id}（${selectedRun.mode === 'LIVE' ? 'LIVE 抽检' : 'DRY_RUN 基线'} · ${selectedRun.caseCount} 例）`
+            : '评测样本明细'
+        }
+        width="max-w-5xl"
+        onClose={() => setSelectedRun(null)}
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex overflow-hidden rounded-lg border border-line">
+              {([
+                ['ALL', '全部'],
+                ['OK', '正常'],
+                ['DEGRADED_TEXT_ONLY', '降级'],
+                ['FAILED', '失败'],
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setStatusFilter(value)}
+                  className={`px-2.5 py-1 font-medium transition ${
+                    statusFilter === value ? 'bg-selected text-fg' : 'bg-panel text-fg-muted hover:text-fg'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="num text-fg-muted">展示 {filteredCases.length} / {casesQuery.data?.length ?? 0} 条样本</span>
+          </div>
+
+          {casesQuery.isLoading && <div className="py-8 text-center text-xs text-fg-muted">加载样本明细…</div>}
+          {casesQuery.isError && (
+            <ErrorState
+              error={casesQuery.error}
+              title="样本明细读取失败"
+              onRetry={() => void casesQuery.refetch()}
+              compact
+            />
+          )}
+          {!casesQuery.isLoading && !casesQuery.isError && (
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full min-w-[780px] text-center text-xs">
+                <thead className="border-b border-line bg-surface text-[11px] text-fg-muted">
+                  <tr>
+                    <th className="px-2.5 py-2 text-left">标的</th>
+                    <th className="px-2 py-2">市场</th>
+                    <th className="px-2 py-2">行业</th>
+                    <th className="px-2 py-2">结构状态</th>
+                    <th className="px-2 py-2">加权估值</th>
+                    <th className="px-2 py-2">引用数</th>
+                    <th className="px-2 py-2">引用覆盖</th>
+                    <th className="px-2 py-2">修复</th>
+                    <th className="px-2 py-2">令牌</th>
+                    <th className="px-2 py-2">耗时</th>
+                  </tr>
+                </thead>
+                <tbody className="text-fg">
+                  {filteredCases.map((item) => {
+                    const tokens = (item.promptTokens ?? 0) + (item.completionTokens ?? 0)
+                    return (
+                      <tr key={item.id} className="table-row">
+                        <td className="px-2.5 py-2 text-left font-medium">
+                          {item.stockName}{' '}
+                          <span className="num text-[11px] text-fg-muted">{displayStockCode(item.secid)}</span>
+                        </td>
+                        <td className="px-2 py-2 text-fg-muted">{item.market === 'A_SHARE' ? 'A 股' : '港股'}</td>
+                        <td className="px-2 py-2 text-fg-muted">{item.category}</td>
+                        <td className="px-2 py-2">
+                          <span className={`pill ${caseStatusTone(item.structureStatus)}`}>
+                            {item.structureStatus}
+                          </span>
+                        </td>
+                        <td className="num px-2 py-2">
+                          {item.weightedValue === null ? EMPTY : formatNumber(item.weightedValue)}
+                        </td>
+                        <td className="num px-2 py-2">{item.citationCount}</td>
+                        <td className="num px-2 py-2">
+                          {item.citationCoverage === null ? EMPTY : `${item.citationCoverage.toFixed(1)}%`}
+                        </td>
+                        <td className="num px-2 py-2">{item.repairAttempts}</td>
+                        <td className="num px-2 py-2 text-fg-muted">{tokens > 0 ? tokens : EMPTY}</td>
+                        <td className="num px-2 py-2 text-fg-muted">
+                          {item.latencyMs === null ? EMPTY : `${item.latencyMs} ms`}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {filteredCases.length === 0 && (
+                    <tr>
+                      <td colSpan={10} className="py-6 text-center text-xs text-fg-muted">
+                        当前筛选下暂无样本记录（历史旧批次可能未写入明细表）。
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </Modal>
     </section>
   )
 }

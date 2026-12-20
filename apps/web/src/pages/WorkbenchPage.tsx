@@ -317,11 +317,11 @@ export default function WorkbenchPage() {
   }
 
   const openResult = (item: ResearchLibraryItem) => {
-    if (item.valuationId !== null) {
+    if (item.valuationId != null) {
       navigate(`/research/library?valuationId=${item.valuationId}`)
       return
     }
-    if (item.reportId !== null) {
+    if (item.reportId != null) {
       navigate(`/research/library?reportId=${item.reportId}`)
       return
     }
@@ -329,7 +329,7 @@ export default function WorkbenchPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6 overflow-x-hidden">
       <PageHeader
         title={`${greeting()}，${user?.username ?? ''}`}
         subtitle={
@@ -432,8 +432,8 @@ export default function WorkbenchPage() {
         </div>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-3">
-        <div className="space-y-6 xl:col-span-2">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-3">
+        <div className="min-w-0 space-y-6 xl:col-span-2">
           <section className="card">
             <SectionHeader
               title="进行中任务"
@@ -533,7 +533,7 @@ export default function WorkbenchPage() {
           </section>
         </div>
 
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <section className="card">
             <SectionHeader
               title="今日提醒"
@@ -675,7 +675,7 @@ export default function WorkbenchPage() {
                           : 'border-fg-muted/40 text-transparent'
                       }`}
                     >
-                      ✓
+                      {step.done ? '✓' : ''}
                     </span>
                     <span className="min-w-0">
                       <span className={`block text-xs font-semibold ${step.done ? 'text-fg-muted line-through' : 'text-fg'}`}>

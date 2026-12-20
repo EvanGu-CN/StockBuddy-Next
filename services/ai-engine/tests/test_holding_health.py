@@ -144,3 +144,85 @@ async def test_narrative_explicitly_disables_thinking():
     assert captured.get("thinking") is False
     assert captured.get("disable_thinking") is True
     assert captured.get("max_tokens") == 600
+
+
+async def test_dual_currency_keeps_separate_denominators_and_passes_ladder_to_narrative():
+    seen_messages: list[dict] = []
+
+    class _CapturingLLM:
+        async def chat(self, messages, **kwargs):
+            seen_messages.extend(messages)
+            return LLMResponse(content="CNY 现金缓冲充足，平安已进入买入区。",
+                               prompt_tokens=10, completion_tokens=8, model="fake")
+
+    dual_snapshot = {
+        "generatedAt": "2026-12-18T18:00:00+08:00",
+        "currencies": [
+            {
+                "currency": "CNY",
+                "cash": "400000",
+                "costValue": "70000",
+                "marketValue": "100000",
+                "quoteMissing": False,
+                "holdings": [{
+                    "stockName": "中国平安", "market": "A_SHARE", "secid": "1.601318",
+                    "currency": "CNY", "quantity": "1500", "averageCost": "49",
+                    "costValue": "70000", "price": "53.69", "marketValue": "100000",
+                    "buy1": "55", "sell1": "68",
+                    "distanceToBuy1Pct": "2.44", "distanceToSell1Pct": "26.65",
+                }],
+            },
+            {
+                "currency": "HKD",
+                "cash": "200000",
+                "costValue": "70000",
+                "marketValue": "50000",
+                "quoteMissing": False,
+                "holdings": [{
+                    "stockName": "腾讯控股", "market": "HK_STOCK", "secid": "116.00700",
+                    "currency": "HKD", "quantity": "200", "averageCost": "360",
+                    "costValue": "70000", "price": "341", "marketValue": "50000",
+                    "buy1": "380", "sell1": "470",
+                    "distanceToBuy1Pct": "11.44", "distanceToSell1Pct": "37.83",
+                }],
+            },
+        ],
+    }
+
+    runner = HoldingHealthRunner(_CapturingLLM())
+    result = await runner.run({
+        "jobId": "job-dual",
+        "jobType": "HOLDING_HEALTH",
+        "userId": 1,
+        "input": {"snapshot": dual_snapshot, "note": "重点看现金缓冲与买入区"},
+    })
+    report = result["result"]["reportMarkdown"]
+    # 绝不把 CNY 100000 与 HKD 50000 1:1 相加（66.67% / 33.33%）
+    assert "66.67%" not in report
+    assert "33.33%" not in report
+    # 分币种总资产与现金缓冲占比正确
+    assert "股票仓位 20.00%" in report
+    assert "占比 80.00%" in report
+    assert "保留了 80.00% 现金缓冲" in report
+    # 传给 AI 解读层的 user prompt 必须含档位偏离、现金占比与关注重点
+    user_prompt = seen_messages[-1]["content"]
+    assert "distanceToBuy1Pct" in user_prompt
+    assert "cashPct" in user_prompt
+    assert "focusNote" not in user_prompt
+    assert "用户重点关注" in user_prompt
+    assert "重点看现金缓冲与买入区" in user_prompt
+
+
+async def test_narrative_omits_focus_note_when_blank():
+    seen_messages: list[dict] = []
+
+    class _CapturingLLM:
+        async def chat(self, messages, **kwargs):
+            seen_messages.extend(messages)
+            return LLMResponse(content="整体稳健。", prompt_tokens=5, completion_tokens=3, model="fake")
+
+    runner = HoldingHealthRunner(_CapturingLLM())
+    await runner.run(task())
+    user_prompt = seen_messages[-1]["content"]
+    assert "focusNote" not in user_prompt
+    assert "用户重点关注" not in user_prompt

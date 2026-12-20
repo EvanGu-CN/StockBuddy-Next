@@ -132,6 +132,34 @@ class ReferenceLadderEngineTest {
         assertThat(ReferenceLadderEngine.tickSize("HK_STOCK", new BigDecimal("5000.00"))).isEqualByComparingTo("5");
     }
 
+    @Test
+    void scenarioJsonReaderSupportsTopLevelArrayFromValuationStorage() {
+        ScenarioJsonReader reader = new ScenarioJsonReader(MAPPER);
+        String topLevelArrayJson = """
+                [
+                  {"name": "bear", "value": 38, "probability": 25, "rationale": "弱复苏"},
+                  {"name": "base", "value": 46, "probability": 50, "rationale": "稳健"},
+                  {"name": "bull", "value": 54, "probability": 25, "rationale": "景气"}
+                ]
+                """;
+        ScenarioJsonReader.Scenarios topLevel = reader.read(topLevelArrayJson);
+        assertThat(topLevel.bear()).isEqualTo(ReferenceLadderEngine.Scenario.point(new BigDecimal("38")));
+        assertThat(topLevel.base()).isEqualTo(ReferenceLadderEngine.Scenario.point(new BigDecimal("46")));
+        assertThat(topLevel.bull()).isEqualTo(ReferenceLadderEngine.Scenario.point(new BigDecimal("54")));
+
+        LocalDate today = LocalDate.now();
+        ReferenceLadderEngine.LadderResult result = engine.derive(new ReferenceLadderEngine.LadderRequest(
+                "A_SHARE", "CNY", new BigDecimal("46.000"), "MEDIUM",
+                topLevel.bear(), topLevel.base(), topLevel.bull(),
+                today, today, new BigDecimal("42.78"), 4, 3, LadderSettings.DEFAULT));
+        assertThat(result.derivable()).isTrue();
+        assertThat(result.buyPrices()).hasSize(4);
+        assertThat(result.sellPrices()).hasSize(3);
+
+        String wrappedJson = "{\"scenarios\":" + topLevelArrayJson + "}";
+        assertThat(reader.read(wrappedJson)).isEqualTo(topLevel);
+    }
+
     // ------------------------------------------------------------------ assertions
 
     private void assertStrictlyOrdered(ReferenceLadderEngine.LadderResult result, String name) {

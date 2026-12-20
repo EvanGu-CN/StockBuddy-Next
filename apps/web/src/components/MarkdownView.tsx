@@ -6,7 +6,12 @@ export interface MarkdownViewProps {
   className?: string
 }
 
-const CITATION_OR_INLINE_RE = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,63}\])/g
+const CITATION_OR_INLINE_RE = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g
+
+function formatCitationLabel(uid: string): string {
+  const longHex = uid.match(/^([0-9a-f]{8})[0-9a-f]{48,}(-.+)$/i)
+  return longHex !== null ? `${longHex[1]}…${longHex[2]}` : uid
+}
 
 function renderInline(
   text: string,
@@ -58,25 +63,27 @@ function renderInline(
       }
     } else if (token.startsWith('[') && token.endsWith(']')) {
       const uid = token.slice(1, -1)
+      const label = formatCitationLabel(uid)
       if (onCitationClick !== undefined) {
         parts.push(
           <button
             key={`cite-${key++}`}
             type="button"
             onClick={() => onCitationClick(uid)}
-            className="mx-0.5 inline-flex items-center rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-xs text-ai transition hover:brightness-95"
+            className="mx-0.5 inline-flex items-center whitespace-nowrap rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-xs text-ai transition hover:brightness-95"
             title={`查看引用 [${uid}]`}
           >
-            [{uid}]
+            [{label}]
           </button>,
         )
       } else {
         parts.push(
           <span
             key={`cite-${key++}`}
-            className="mx-0.5 inline-flex items-center rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-xs text-ai"
+            className="mx-0.5 inline-flex items-center whitespace-nowrap rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-xs text-ai"
+            title={`引用 [${uid}]`}
           >
-            [{uid}]
+            [{label}]
           </span>,
         )
       }

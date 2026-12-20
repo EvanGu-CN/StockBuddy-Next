@@ -95,11 +95,17 @@ function SectionShell({
           <p className="mt-0.5 text-xs text-fg-muted">{description}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
-          <StatusPill status={section.status} />
+          {section.stale && section.status === 'OK' ? (
+            <span className="pill bg-warning/15 text-warning">降级（上次成功快照）</span>
+          ) : (
+            <>
+              <StatusPill status={section.status} />
+              {section.stale && <span className="pill bg-warning/15 text-warning">降级（上次成功快照）</span>}
+            </>
+          )}
           {section.source !== null && <span className="pill bg-surface text-fg-muted">{section.source}</span>}
           {section.tradeDate !== null && <span>交易日 {section.tradeDate}</span>}
           {section.asOf !== null && <span>时点 {formatDateTime(section.asOf)}</span>}
-          {section.stale && <span className="pill bg-warning/15 text-warning">降级（上次成功快照）</span>}
         </div>
       </div>
 
@@ -215,7 +221,7 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
           <thead className="border-b border-line bg-surface">
             <tr className="text-[11px] uppercase tracking-wider text-fg-muted">
               <th className="px-3 py-2.5 text-center">指数</th>
-              <th className="px-3 py-2.5 text-center">估值指标</th>
+              <th className="px-3 py-2.5 text-center">估值倍数（peg）</th>
               <th className="px-3 py-2.5 text-center">5 年分位</th>
               <th className="px-3 py-2.5 text-center">样本数</th>
               <th className="px-3 py-2.5 text-center">最新交易日</th>
@@ -260,10 +266,10 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
         <div className="rounded-xl border border-line bg-surface/60 p-3">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
             <div className="text-xs font-medium text-fg">
-              {current.name} · 估值指标（源字段 peg）{current.window} 序列
+              {current.name} · 估值倍数（中证源字段 peg，量级近似 PE）{current.window} 序列
             </div>
             <div className="text-[11px] text-fg-muted">
-              源字段名 peg，语义未官方确认；免费源不含 PB，故不做 PB 分位
+              源字段名为 peg（中证指数公开源，数值量级接近市盈率）；免费源不含 PB，故不做 PB 分位
             </div>
           </div>
           <ValuationSparkline points={current.series} />
@@ -369,7 +375,11 @@ export default function MarketPage() {
               section={data.indices}
               onRetry={retry}
             >
-              <IndexTable items={data.indices.data ?? []} />
+              {(() => {
+                const rawIndices = data.indices.data ?? []
+                const domesticIndices = rawIndices.filter((item) => item.region === 'CN')
+                return <IndexTable items={domesticIndices.length > 0 ? domesticIndices : rawIndices} />
+              })()}
             </SectionShell>
 
             <SectionShell
@@ -515,12 +525,12 @@ export default function MarketPage() {
                           <StatusPill status={source.status} />
                         </td>
                         <td className="num px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
-                          {source.asOf !== null ? formatDateTime(source.asOf) : EMPTY}
-                          {source.tradeDate !== null ? ` · ${source.tradeDate}` : ''}
+                          {source.asOf != null && source.asOf !== '' ? formatDateTime(source.asOf) : EMPTY}
+                          {source.tradeDate != null && source.tradeDate !== '' ? ` · ${source.tradeDate}` : ''}
                         </td>
                         <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
                           {source.stale ? '降级（上次成功快照）' : ''}
-                          {source.error ?? (source.stale ? '' : EMPTY)}
+                          {source.error != null && source.error !== '' ? source.error : source.stale ? '' : EMPTY}
                         </td>
                       </tr>
                     ))}

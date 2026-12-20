@@ -274,3 +274,18 @@ async def test_china_mainland_providers_deepseek_baidu_zhipu_aliyun_metaso():
     assert captured[2]["auth"] == "Bearer zp-13" and captured[2]["body"]["search_engine"] == "search_pro"
     assert captured[3]["auth"] == "Bearer iqs-14" and captured[3]["body"]["engineType"] == "CNAuto"
     assert captured[4]["auth"] == "Bearer mk-15" and captured[4]["body"]["q"] == "贵州茅台 600519"
+
+
+def test_to_items_filters_intraday_fund_flow_noise_unless_all_filtered():
+    mixed = [
+        {"url": "https://example.com/flow", "title": "招商银行主力资金净流出 3.2 亿元", "content": "今日资金流向"},
+        {"url": "https://example.com/report", "title": "招商银行 2025 年年报净息差企稳", "content": "ROE 保持行业前列"},
+    ]
+    kept = TavilySearchProvider._to_items(mixed, "A_SHARE", "1.600036")
+    assert [item.title for item in kept] == ["招商银行 2025 年年报净息差企稳"]
+
+    only_noise = [
+        {"url": "https://example.com/flow1", "title": "某股龙虎榜资金席位净买入", "content": "营业部净买入"},
+    ]
+    fallback = TavilySearchProvider._to_items(only_noise, "A_SHARE", "1.600036")
+    assert [item.title for item in fallback] == ["某股龙虎榜资金席位净买入"]

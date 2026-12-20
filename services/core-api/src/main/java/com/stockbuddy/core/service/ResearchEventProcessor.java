@@ -73,7 +73,7 @@ public class ResearchEventProcessor {
 
         String status = root.path("status").asText("FAILED");
         if ("CANCELLED".equals(status)) {
-            markItem(item, "CANCELLED", "TASK_CANCELLED", null);
+            markItem(item, "CANCELLED", "TASK_CANCELLED", null, root);
             refund(item);
         } else if ("SUCCEEDED".equals(status) || "PARTIAL_DEGRADED".equals(status)) {
             ResearchReport report = buildReport(item, root);
@@ -81,12 +81,12 @@ public class ResearchEventProcessor {
             boolean degraded = "PARTIAL_DEGRADED".equals(status);
             markItem(item, degraded ? "PARTIAL_DEGRADED" : "SUCCEEDED",
                     degraded ? root.path("errorCode").asText("RESEARCH_DEGRADED") : null,
-                    report.getId());
+                    report.getId(), root);
             if (degraded && "EVIDENCE_INSUFFICIENT".equals(root.path("errorCode").asText())) {
                 refund(item);
             }
         } else {
-            markItem(item, "FAILED", root.path("errorCode").asText("RESEARCH_FAILED"), null);
+            markItem(item, "FAILED", root.path("errorCode").asText("RESEARCH_FAILED"), null, root);
             refund(item);
         }
         publishProgress(item);
@@ -122,12 +122,29 @@ public class ResearchEventProcessor {
         return report;
     }
 
-    private void markItem(AiTaskItem item, String status, String errorCode, Long resultId) {
+    private void markItem(AiTaskItem item, String status, String errorCode, Long resultId, JsonNode root) {
         item.setStatus(status);
         item.setFinishedAt(LocalDateTime.now());
         item.setResultId(resultId);
         item.setDegraded("PARTIAL_DEGRADED".equals(status) ? 1 : 0);
         item.setErrorCode(errorCode);
+        if (root != null) {
+            if (root.hasNonNull("modelUsed") && !root.path("modelUsed").asText().isBlank()) {
+                item.setModelUsed(root.path("modelUsed").asText());
+            }
+            if (root.hasNonNull("promptTokens")) {
+                item.setPromptTokens(root.path("promptTokens").asInt());
+            }
+            if (root.hasNonNull("completionTokens")) {
+                item.setCompletionTokens(root.path("completionTokens").asInt());
+            }
+            if (root.hasNonNull("latencyMs")) {
+                item.setLatencyMs(root.path("latencyMs").asInt());
+            }
+            if (root.hasNonNull("errorMessage")) {
+                item.setErrorMessage(truncate(root.path("errorMessage").asText(), 480));
+            }
+        }
         taskItemMapper.updateById(item);
     }
 

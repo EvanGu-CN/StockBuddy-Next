@@ -12,11 +12,48 @@ import httpx
 logger = logging.getLogger("ai_engine.rag.embedder")
 
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9]+|[\u4e00-\u9fff]")
+_CJK_RUN_PATTERN = re.compile(r"[\u4e00-\u9fff]{2,}")
 DEFAULT_HASH_DIM = 64
+
+_FINANCIAL_SYNONYMS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("营业收入", "营收"), ("operating", "revenue")),
+    (("归母净利润", "净利润", "净利"), ("net", "profit")),
+    (("毛利率", "毛利"), ("gross", "margin")),
+    (("分红", "股息", "派息"), ("dividend", "payout")),
+    (("回购",), ("buyback", "repurchase")),
+    (("自由现金流", "现金流"), ("cash", "flow", "free")),
+    (("资本开支",), ("capex", "capital", "expenditure")),
+    (("新业务价值",), ("nbv", "value")),
+    (("代理人",), ("agent", "agents")),
+    (("风险",), ("risk", "risks")),
+    (("年度报告", "年报"), ("annual", "report")),
+    (("中期报告", "中报"), ("interim", "report")),
+)
 
 
 def tokenize(text: str) -> list[str]:
     return _TOKEN_PATTERN.findall((text or "").lower())
+
+
+def bm25_tokenize(text: str, *, expand_synonyms: bool = False) -> list[str]:
+    """Tokenizer for sparse BM25: unigrams + CJK bigrams + optional bilingual financial synonyms."""
+    lowered = (text or "").lower()
+    tokens = _TOKEN_PATTERN.findall(lowered)
+    for run in _CJK_RUN_PATTERN.findall(lowered):
+        for idx in range(len(run) - 1):
+            tokens.append(run[idx: idx + 2])
+    if expand_synonyms:
+        for zh_terms, en_terms in _FINANCIAL_SYNONYMS:
+            zh_hit = any(term in lowered for term in zh_terms)
+            en_hit = all(term in tokens for term in en_terms)
+            if zh_hit:
+                tokens.extend(en_terms)
+            if en_hit:
+                for term in zh_terms:
+                    tokens.extend(_TOKEN_PATTERN.findall(term))
+                    if len(term) >= 2:
+                        tokens.extend(term[i: i + 2] for i in range(len(term) - 1))
+    return tokens
 
 
 def hash_embedding(text: str, dim: int = DEFAULT_HASH_DIM) -> list[float]:

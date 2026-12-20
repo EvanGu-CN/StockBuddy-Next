@@ -72,13 +72,29 @@ export default function ReportReadingView({
                     </span>
                   </button>
                   {isOpen && (
-                    <div className="space-y-1 border-t border-line/70 px-3 py-2.5 text-xs text-fg-muted">
+                    <div className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-xs text-fg-muted">
                       <div>证据块：<span className="font-mono text-fg">{citation.chunkUid}</span></div>
+                      {citation.title && <div>标题：<span className="text-fg">{citation.title}</span></div>}
+                      {citation.asOf && <div>报告/时点：<span className="num text-fg">{citation.asOf}</span></div>}
                       <div>页码：{citation.pageNo ?? '原文档未记录页码'}</div>
                       <div>章节：{citation.sectionPath ?? '原文档未记录章节'}</div>
-                      <div>
-                        完整原文切片存放在 RAG 资料库；本页只展示绑定引用元数据。
-                      </div>
+                      {citation.snippet && (
+                        <div className="rounded bg-surface px-2.5 py-2 text-fg leading-relaxed">
+                          {citation.snippet}
+                        </div>
+                      )}
+                      {citation.url && /^https?:\/\//i.test(citation.url) ? (
+                        <a
+                          href={citation.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-block font-medium text-ai underline"
+                        >
+                          打开原始来源链接 →
+                        </a>
+                      ) : (
+                        <div>完整原文切片存放在 RAG 资料库；本页展示绑定引用元数据。</div>
+                      )}
                     </div>
                   )}
                 </div>

@@ -144,3 +144,40 @@ async def test_runner_falls_back_to_evidence_provider_and_async_providers():
     assert "第None页" not in event["reportMarkdown"]
     assert "三季报公告" in event["reportMarkdown"]
     assert "53.63" in event["reportMarkdown"]
+
+
+@pytest.mark.asyncio
+async def test_company_deep_synthesizes_real_report_when_llm_provided():
+    from core.llm_client import LLMResponse
+
+    class FakeLLM:
+        def __init__(self):
+            self.calls = []
+
+        async def chat(self, messages, **kwargs):
+            self.calls.append((messages, kwargs))
+            return LLMResponse(
+                content=(
+                    "## 核心结论\n\n贵州茅台核心经营稳健 [a-1]。\n\n"
+                    "## 财务与经营表现\n\n营业收入 1000 亿元，毛利率 91.2% [a-2]。\n\n"
+                    "## 竞争壁垒与驱动因素\n\n品牌护城河深厚 [a-1]。\n\n"
+                    "## 关键风险与证据缺口\n\n缺最新批价跟踪样本。\n\n"
+                    "## 证据与引用\n\n- [a-1]\n- [a-2]"
+                ),
+                prompt_tokens=620,
+                completion_tokens=280,
+                model="deepseek-test",
+            )
+
+    fake_llm = FakeLLM()
+    runner = ResearchRunner(FakeRetriever(), llm=fake_llm)
+    event = await runner.run(_task(methodType="COMPANY_DEEP"))
+
+    assert event["status"] == "SUCCEEDED"
+    assert len(fake_llm.calls) == 1
+    assert event["promptTokens"] == 620
+    assert event["completionTokens"] == 280
+    assert event["modelUsed"] == "deepseek-test"
+    assert "## 核心结论" in event["reportMarkdown"]
+    assert "生成带 [chunk_uid] 引用的结论" not in event["reportMarkdown"]
+    assert event["groundingScore"] == 100.0

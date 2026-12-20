@@ -222,3 +222,79 @@ async def test_mixed_refusal_with_concrete_price_or_unmarked_tier_is_still_block
     unmarked_events = await _collect(unmarked, _request())
     assert unmarked_events[-1]["event"] == "error"
     assert unmarked_events[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"
+
+
+async def test_unbound_free_philosophy_skips_retrieval_and_streams_cleanly():
+    retriever = _FakeRetriever(HITS)
+    llm = _FakeLLM(["买股票就是买公司的一部分，", "高股息也要看现金流是否可持续。"])
+    runner = AskDypRunner(retriever, llm)
+
+    events = await _collect(runner, _request(market=None, secid=None, stock_name=None,
+                                           question="高股息策略最大的价值陷阱是什么？"))
+
+    assert retriever.calls == []
+    assert events[-1]["event"] == "done"
+    assert events[-1]["data"]["market"] is None
+    assert events[-1]["data"]["secid"] is None
+    assert "自由理念问答" in llm.messages[0][-1]["content"]
+
+
+async def test_half_bound_scope_still_rejected_and_unbound_blocks_price_tiers():
+    runner = AskDypRunner(_FakeRetriever(HITS), _FakeLLM(["建议买入价 50 元。"]))
+    half_bound = await _collect(runner, _request(market="A_SHARE", secid=None))
+    assert half_bound[-1]["event"] == "error"
+    assert half_bound[-1]["data"]["code"] == "INVALID_SCOPE"
+
+    blocked = await _collect(runner, _request(market=None, secid=None))
+    assert blocked[-1]["event"] == "error"
+    assert blocked[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"
+
+
+def test_ask_stream_accepts_unbound_null_market_and_secid(client):
+    client.app.state.ask_dyp_runner = AskDypRunner(
+        _FakeRetriever(HITS), _FakeLLM(["自由理念回答。"])
+    )
+    response = post_json(client, "/internal/v1/research/ask/stream", {
+        "user_id": 1, "market": None, "secid": None,
+        "question": "利率下行时高股息策略怎么看？",
+    }, {})
+
+    assert response.status_code == 200
+    assert "event: done" in response.text
+    assert "自由理念回答。" in response.text
+
+
+async def test_bound_ask_injects_fundamentals_snapshot_while_unbound_skips_it():
+    class FakeFundamentals:
+        def __init__(self):
+            self.calls = []
+
+        async def fetch(self, market, secid, limit=3):
+            self.calls.append((market, secid, limit))
+            return {
+                "currency": "CNY",
+                "items": [{
+                    "reportDate": "2026-09-30",
+                    "reportType": "Q3",
+                    "currency": "CNY",
+                    "revenue": "133284000000",
+                    "netProfit": "64467000000",
+                    "roe": "24.47",
+                    "eps": "51.53",
+                }],
+            }
+
+    fundamentals = FakeFundamentals()
+    llm = _FakeLLM(["营收保持稳健 [fund:A_SHARE:1.600519:2026-09-30]。"])
+    runner = AskDypRunner(_FakeRetriever([]), llm, fundamental_provider=fundamentals)
+
+    bound_events = await _collect(runner, _request(secid="1.600519", stock_name="贵州茅台"))
+    assert fundamentals.calls == [("A_SHARE", "1.600519", 3)]
+    assert bound_events[0]["event"] == "citation"
+    assert bound_events[0]["data"]["chunkUid"] == "fund:A_SHARE:1.600519:2026-09-30"
+    assert "已披露财报快照" in llm.messages[0][-1]["content"]
+    assert "133284000000" in llm.messages[0][-1]["content"]
+
+    unbound_events = await _collect(runner, _request(market=None, secid=None))
+    assert len(fundamentals.calls) == 1
+    assert unbound_events[-1]["event"] == "done"

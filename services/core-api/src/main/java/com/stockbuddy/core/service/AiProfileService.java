@@ -8,6 +8,7 @@ import com.stockbuddy.core.common.ErrorCode;
 import com.stockbuddy.core.controller.dto.AiProfileRequest;
 import com.stockbuddy.core.controller.dto.AiProfileUpdateRequest;
 import com.stockbuddy.core.controller.dto.AiProfileView;
+import com.stockbuddy.core.controller.dto.ConnectivityTestView;
 import com.stockbuddy.core.domain.entity.AiProfile;
 import com.stockbuddy.core.domain.mapper.AiProfileMapper;
 import org.springframework.stereotype.Service;
@@ -150,6 +151,26 @@ public class AiProfileService {
         profile.setUpdatedAt(LocalDateTime.now());
         profileMapper.updateById(profile);
         return AiProfileView.from(profile);
+    }
+
+    /** Test connectivity using only ciphertext forwarded to ai-engine; plaintext key never leaves Python. */
+    public ConnectivityTestView test(Long userId, Long id) {
+        AiProfile profile = requireOwned(userId, id);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("api_base", profile.getApiBase());
+        payload.put("model_name", profile.getModelName());
+        payload.put("api_key_ciphertext", profile.getApiKeyCiphertext());
+        Map<String, Object> result;
+        try {
+            result = aiEngineClient.testLlmProfile(payload);
+        } catch (RuntimeException ex) {
+            return new ConnectivityTestView(false, 0L, "计算服务不可用：" + ex.getMessage(), null, profile.getModelName());
+        }
+        boolean ok = Boolean.TRUE.equals(result != null ? result.get("ok") : null);
+        long latencyMs = result != null && result.get("latencyMs") instanceof Number n ? n.longValue() : 0L;
+        String message = result != null && result.get("message") != null ? String.valueOf(result.get("message")) : (ok ? "连接成功" : "连接失败");
+        String model = result != null && result.get("model") != null ? String.valueOf(result.get("model")) : profile.getModelName();
+        return new ConnectivityTestView(ok, latencyMs, message, null, model);
     }
 
     private AiProfile requireOwned(Long userId, Long id) {

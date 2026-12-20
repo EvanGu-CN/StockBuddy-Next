@@ -131,6 +131,16 @@ public class AiEngineClient {
         return post("/internal/v1/crypto/seal-key", body);
     }
 
+    /** Probe a user's encrypted LLM profile in ai-engine without retrying or returning the raw key. */
+    public Map<String, Object> testLlmProfile(Object body) {
+        return post("/internal/v1/profiles/test-llm", body);
+    }
+
+    /** Probe a user's encrypted Search profile in ai-engine without retrying or returning the raw key. */
+    public Map<String, Object> testSearchProfile(Object body) {
+        return post("/internal/v1/profiles/test-search", body);
+    }
+
     /**
      * Ingest a PDF into RAG. Deliberately skips retry and the shared {@code aiEngine}
      * circuit breaker so ~27MB base64 payloads are not auto-retried and bad PDFs do not trip
@@ -153,7 +163,17 @@ public class AiEngineClient {
      * automatic retry after a timeout would create duplicate baselines.
      */
     public Map<String, Object> runEval() {
-        return post("/internal/v1/eval/run", Map.of("persist", true));
+        return runEval("DRY_RUN", null);
+    }
+
+    public Map<String, Object> runEval(String mode, Integer limit) {
+        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("persist", true);
+        payload.put("mode", mode == null || mode.isBlank() ? "DRY_RUN" : mode);
+        if (limit != null) {
+            payload.put("limit", limit);
+        }
+        return post("/internal/v1/eval/run", payload);
     }
 
     /** O-06：固定样本的 Prompt injection 隔离演练（不读用户数据、不调用模型）。 */

@@ -192,6 +192,7 @@ def parse_hk_payload(text: str) -> list[dict[str, Any]]:
 
     headers = [str(cell).strip() for cell in table[0]]
     index = {key: _header_index(headers, exact, prefix) for key, (exact, prefix) in _HK_FIELDS.items()}
+    report_currency = _detect_hk_currency(data, headers)
 
     items: list[dict[str, Any]] = []
     for row in table[1:]:
@@ -203,7 +204,7 @@ def parse_hk_payload(text: str) -> list[dict[str, Any]]:
         items.append({
             "reportDate": report_date.isoformat(),
             "reportType": _report_type(report_date, None),
-            "currency": "HKD",
+            "currency": report_currency,
             "revenue": _scaled(_at(row, index["revenue"])),
             "netProfit": _scaled(_at(row, index["netProfit"])),
             "roe": _num(_at(row, index["roe"])),
@@ -246,6 +247,25 @@ def _report_type(report_date, label: Any) -> str:
 def _currency(value: Any, default: str) -> str:
     text = str(value or "").strip().upper()
     return text if text in ("CNY", "HKD") else default
+
+
+def _detect_hk_currency(data: dict[str, Any], headers: list[str]) -> str:
+    candidates = [
+        data.get(key)
+        for key in ("currency", "CURRENCY", "bz", "BZ", "reportCurrency", "REPORT_CURRENCY", "currType", "hb", "HB")
+    ]
+    candidates.append(" ".join(headers))
+    for candidate in candidates:
+        text = str(candidate or "").strip().upper()
+        if not text:
+            continue
+        if "CNY" in text or "RMB" in text or "人民币" in text:
+            return "CNY"
+        if "USD" in text or "美元" in text:
+            return "USD"
+        if "HKD" in text or "港币" in text or "港元" in text:
+            return "HKD"
+    return "HKD"
 
 
 def _num(value: Any) -> str | None:

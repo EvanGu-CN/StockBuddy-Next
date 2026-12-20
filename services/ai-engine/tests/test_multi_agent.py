@@ -175,7 +175,7 @@ async def test_ghost_citation_is_rejected_and_falls_back():
 
 async def test_tool_budget_exhaustion_still_allows_a_no_tool_synthesis_turn():
     result = await MultiAgentResearchRunner(
-        _BudgetExhaustedLLM(), _FakeToolbox()).run(_task())
+        _BudgetExhaustedLLM(), _FakeToolbox(), max_tool_calls_per_worker=2).run(_task())
 
     financial = next(role for role in result["agentTrace"]["roles"]
                      if role["role"] == "financial")
@@ -183,6 +183,13 @@ async def test_tool_budget_exhaustion_still_allows_a_no_tool_synthesis_turn():
     assert financial["fallback"] is False
     assert financial["citations"] == ["c-fin"]
     assert "收口结论" in financial["summary"]
+
+
+def test_multi_agent_default_budgets_support_deeper_tool_research():
+    runner = MultiAgentResearchRunner(_FakeLLM(), _FakeToolbox())
+    assert runner._max_tool_calls == 3
+    assert runner._token_budget_per_worker == 4200
+    assert runner._overall_timeout == 60.0
 
 
 async def test_all_workers_fail_gives_evidence_insufficient():

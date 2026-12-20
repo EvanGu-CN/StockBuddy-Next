@@ -3,7 +3,9 @@ package com.stockbuddy.core.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockbuddy.core.client.AiEngineClient;
+import com.stockbuddy.core.domain.entity.AiEvalCase;
 import com.stockbuddy.core.domain.entity.AiEvalRun;
+import com.stockbuddy.core.domain.mapper.AiEvalCaseMapper;
 import com.stockbuddy.core.domain.mapper.AiEvalRunMapper;
 import com.stockbuddy.core.support.EmbeddedRedisSupport;
 import org.junit.jupiter.api.Test;
@@ -43,6 +45,9 @@ class EvalControllerTest {
 
     @Autowired
     private AiEvalRunMapper evalRunMapper;
+
+    @Autowired
+    private AiEvalCaseMapper evalCaseMapper;
 
     @MockBean
     private AiEngineClient aiEngineClient;
@@ -113,6 +118,57 @@ class EvalControllerTest {
     void evalRunsAndTriggerRequireAuthentication() throws Exception {
         mockMvc.perform(get("/api/v2/eval/runs")).andExpect(status().isUnauthorized());
         mockMvc.perform(post("/api/v2/eval/run")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v2/eval/runs/1/cases")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void evalCasesEndpointReturnsRowsAnd404ForMissingRun() throws Exception {
+        AiEvalRun run = seedRun("v2.0.0-cases", 29, true);
+        AiEvalCase row = new AiEvalCase();
+        row.setRunUid(run.getRunUid());
+        row.setMarket("A_SHARE");
+        row.setSecid("1.600519");
+        row.setStockName("贵州茅台");
+        row.setCategory("CONSUMER");
+        row.setStructureStatus("OK");
+        row.setLatencyMs(12);
+        row.setPromptTokens(120);
+        row.setCompletionTokens(40);
+        row.setRepairAttempts(0);
+        row.setDegraded(0);
+        row.setWeightedValue(new BigDecimal("1600.000"));
+        row.setCitationCount(2);
+        row.setScore(new BigDecimal("95.00"));
+        row.setCreatedAt(LocalDateTime.now());
+        evalCaseMapper.insert(row);
+
+        String token = registerAndLogin();
+        mockMvc.perform(get("/api/v2/eval/runs/" + run.getId() + "/cases")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].stockName").value("贵州茅台"))
+                .andExpect(jsonPath("$.data[0].market").value("A_SHARE"))
+                .andExpect(jsonPath("$.data[0].citationCount").value(2));
+
+        mockMvc.perform(get("/api/v2/eval/runs/9999999/cases")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void liveEvalModeValidatesModeAndForwardsLimit() throws Exception {
+        AiEvalRun run = seedRun("v2.0.0-live", 5, true);
+        when(aiEngineClient.runEval("LIVE", 5)).thenReturn(Map.of("persisted", true, "total", 5));
+
+        String token = registerAndLogin();
+        mockMvc.perform(post("/api/v2/eval/run?mode=INVALID")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/v2/eval/run?mode=LIVE")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(run.getId()));
     }
 
     private JsonNode findByEngineVersion(JsonNode data, String engineVersion) {

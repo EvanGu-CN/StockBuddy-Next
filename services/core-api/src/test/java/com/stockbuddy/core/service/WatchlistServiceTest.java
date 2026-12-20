@@ -168,6 +168,39 @@ class WatchlistServiceTest {
         return new BigDecimal(value);
     }
 
+    @Test
+    void allowsCreatingWithoutBuyOrSellPrices() {
+        long userId = USER_SEQ.incrementAndGet();
+        StockView created = watchlistService.create(userId, new StockUpsertRequest(
+                "比亚迪", "A_SHARE", aSecid(), null, 4, 3,
+                null, null, null, null, null,
+                null, null, null, null, null));
+
+        assertThat(created.buyPrice1()).isNull();
+        assertThat(created.sellPrice1()).isNull();
+        assertThat(watchlistService.list(userId)).hasSize(1);
+    }
+
+    @Test
+    void allowsContiguousPartialPricesAndRejectsGaps() {
+        long userId = USER_SEQ.incrementAndGet();
+        StockView partial = watchlistService.create(userId, new StockUpsertRequest(
+                "招商银行", "A_SHARE", aSecid(), null, 4, 3,
+                bd("100"), bd("95"), null, null, null,
+                null, null, null, null, null));
+        assertThat(partial.buyPrice1()).isEqualByComparingTo("100");
+        assertThat(partial.buyPrice2()).isEqualByComparingTo("95");
+        assertThat(partial.sellPrice1()).isNull();
+
+        BusinessException gapError = catchThrowableOfType(() -> watchlistService.create(userId,
+                new StockUpsertRequest(
+                        "中国平安", "A_SHARE", aSecid(), null, 4, 3,
+                        null, bd("95"), null, null, null,
+                        null, null, null, null, null)),
+                BusinessException.class);
+        assertThat(gapError.errorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+    }
+
     private String aSecid() {
         int n = 600000 + Math.abs(SECID_SEQ.incrementAndGet() % 300000);
         return "1." + n;

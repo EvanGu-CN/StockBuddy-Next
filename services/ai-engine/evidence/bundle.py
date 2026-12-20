@@ -21,6 +21,7 @@ TRUST_ORDER = {TRUST_FILED: 0, TRUST_USER_DOC: 1, TRUST_EXTERNAL: 2}
 SOURCE_LABELS = {
     "RAG": "RAG 文档",
     "FUNDAMENTALS": "财报快照",
+    "QUOTE": "实时行情快照",
     "ANNOUNCEMENT": "公司公告",
     "EXTERNAL_WEB": "外部网页",
     "TASK": "任务预置证据",
@@ -29,6 +30,7 @@ SOURCE_LABELS = {
 SHORT_LABELS = {
     "RAG": "RAG",
     "FUNDAMENTALS": "财报",
+    "QUOTE": "行情",
     "ANNOUNCEMENT": "公告",
     "EXTERNAL_WEB": "网页",
     "TASK": "预置",

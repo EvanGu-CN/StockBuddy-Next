@@ -14,6 +14,7 @@ import type {
 } from '../api/types'
 import { useConfirm } from '../components/ConfirmDialog'
 import ErrorState from '../components/ErrorState'
+import MarkdownView from '../components/MarkdownView'
 import Modal from '../components/Modal'
 import PageHeader from '../components/PageHeader'
 import HoldingDrawer from '../components/portfolio/HoldingDrawer'
@@ -125,7 +126,7 @@ export default function PortfolioPage() {
   const [ledgerKeyword, setLedgerKeyword] = useState('')
 
   // Calendar state
-  const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'TX' | 'FINANCE'>('ALL')
+  const [calendarFilter, setCalendarFilter] = useState<'ALL' | 'TX' | 'FINANCE' | 'UPCOMING'>('ALL')
 
   // Drawers & Modals
   const [tradeOpen, setTradeOpen] = useState(false)
@@ -271,7 +272,27 @@ export default function PortfolioPage() {
     onError: (err) => toast.error(errorText(err, '发起体检失败')),
   })
 
-  // 计算同币种股票总市值（用于实际 vs 目标仓位对比条）
+  const healthJobQuery = useQuery({
+    queryKey: ['health-job', healthJob?.jobId],
+    queryFn: () => api.tasks.job(healthJob!.jobId),
+    enabled: healthJob !== null && (healthJob.status === 'QUEUED' || healthJob.status === 'RUNNING'),
+    refetchInterval: 2500,
+  })
+
+  useEffect(() => {
+    const latest = healthJobQuery.data
+    if (latest === undefined) {
+      return
+    }
+    setHealthJob(latest)
+    if (latest.status !== 'QUEUED' && latest.status !== 'RUNNING') {
+      void queryClient.invalidateQueries({ queryKey: ['health-reports'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
+    }
+  }, [healthJobQuery.data, queryClient])
+
+  // 计算同币种股票总市值与含现金总资产（统一作为实际 vs 目标仓位分母）
   const marketTotalByCurrency = useMemo(() => {
     const totals: Record<Currency, number> = { CNY: 0, HKD: 0 }
     for (const h of holdings) {
@@ -284,6 +305,13 @@ export default function PortfolioPage() {
     }
     return totals
   }, [holdings, stockByKey])
+
+  const totalAssetsByCurrency = useMemo<Record<Currency, number>>(() => {
+    return {
+      CNY: (cashByCurrency.CNY ?? 0) + marketTotalByCurrency.CNY,
+      HKD: (cashByCurrency.HKD ?? 0) + marketTotalByCurrency.HKD,
+    }
+  }, [cashByCurrency, marketTotalByCurrency])
 
   const filteredHoldings = useMemo(
     () =>
@@ -311,10 +339,10 @@ export default function PortfolioPage() {
     [summaries, marketScope],
   )
 
-  // 今日决策信号带：在持标的触及买/卖档，或实际仓位偏离目标 > 3%
+  // 今日决策信号带：跟随市场筛选，按含现金总资产口径计算实际仓位偏离
   const actionSignals = useMemo(() => {
     const list: { holdingId: number; text: string }[] = []
-    for (const h of holdings) {
+    for (const h of filteredHoldings) {
       if (h.quantity <= 0) {
         continue
       }
@@ -327,10 +355,10 @@ export default function PortfolioPage() {
           holdingId: h.id,
           text: `${h.stockName} ${matched.decision.label}`,
         })
-      } else if (h.targetWeightPct !== null && marketTotalByCurrency[h.currency] > 0) {
+      } else if (h.targetWeightPct !== null && totalAssetsByCurrency[h.currency] > 0) {
         const livePrice = parseQuoteLast(matched)
         const mv = livePrice !== null ? livePrice * h.quantity : h.costValue
-        const actualPct = (mv / marketTotalByCurrency[h.currency]) * 100
+        const actualPct = (mv / totalAssetsByCurrency[h.currency]) * 100
         const diff = actualPct - h.targetWeightPct
         if (Math.abs(diff) >= 3) {
           list.push({
@@ -341,7 +369,7 @@ export default function PortfolioPage() {
       }
     }
     return list.slice(0, 4)
-  }, [holdings, stockByKey, marketTotalByCurrency])
+  }, [filteredHoldings, stockByKey, totalAssetsByCurrency])
 
   // 交易账本筛选与分币种小计
   const filteredTransactions = useMemo(() => {
@@ -385,12 +413,43 @@ export default function PortfolioPage() {
     return base
   }, [filteredTransactions])
 
-  // 投资日历事件流（来自真实流水与在持标的自选财报期）
+  // 投资日历事件流（真实流水 + 在持标的财报期 + 交易所法定披露截止日参考）
   const calendarEvents = useMemo(() => {
+    const todayShanghai = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date())
+    const currentYear = Number(todayShanghai.slice(0, 4))
+
+    const nextStatutoryDeadline = (market: Market): { date: string; label: string } => {
+      const windows =
+        market === 'A_SHARE'
+          ? [
+              { md: '04-30', label: 'A 股年报 / 一季报法定披露截止' },
+              { md: '08-31', label: 'A 股中报法定披露截止' },
+              { md: '10-31', label: 'A 股三季报法定披露截止' },
+            ]
+          : [
+              { md: '03-31', label: '港股全年业绩法定披露截止' },
+              { md: '08-31', label: '港股中期业绩法定披露截止' },
+            ]
+      for (const year of [currentYear, currentYear + 1]) {
+        for (const w of windows) {
+          const candidate = `${year}-${w.md}`
+          if (candidate >= todayShanghai) {
+            return { date: candidate, label: w.label }
+          }
+        }
+      }
+      return { date: `${currentYear + 1}-${windows[0].md}`, label: windows[0].label }
+    }
+
     const items: {
       key: string
       date: string
-      kind: 'TX' | 'FINANCE'
+      kind: 'TX' | 'FINANCE' | 'UPCOMING'
       title: string
       detail: string
       badge: string
@@ -427,10 +486,22 @@ export default function PortfolioPage() {
           badge: matched.financeReview.needed ? '待复核' : '财报期',
         })
       }
+      const statutory = nextStatutoryDeadline(h.market)
+      items.push({
+        key: `due-${h.id}`,
+        date: statutory.date,
+        kind: 'UPCOMING',
+        title: `${h.stockName} · ${statutory.label}`,
+        detail: '交易所法定披露截止日参考，非个股预约披露日',
+        badge: '法定窗口',
+      })
     }
     return items
       .filter((item) => calendarFilter === 'ALL' || item.kind === calendarFilter)
-      .sort((a, b) => b.date.localeCompare(a.date))
+      .sort((a, b) => {
+        if (calendarFilter === 'UPCOMING') return a.date.localeCompare(b.date)
+        return b.date.localeCompare(a.date)
+      })
   }, [transactions, holdings, stockByKey, calendarFilter])
 
   const activeHolding = useMemo(
@@ -720,7 +791,7 @@ export default function PortfolioPage() {
                   const pnl = livePrice !== null ? (livePrice - holding.averageCost) * holding.quantity : null
                   const pnlPct =
                     pnl !== null && holding.costValue > 0 ? (pnl / holding.costValue) * 100 : null
-                  const curTotal = marketTotalByCurrency[holding.currency]
+                  const curTotal = totalAssetsByCurrency[holding.currency]
                   const actualPct = curTotal > 0 && holding.quantity > 0 ? (marketVal / curTotal) * 100 : 0
                   const targetPct = holding.targetWeightPct
                   const diffPct = targetPct !== null ? actualPct - targetPct : null
@@ -1061,6 +1132,7 @@ export default function PortfolioPage() {
             <div className="inline-flex overflow-hidden rounded-lg border border-line">
               {([
                 ['ALL', '全部记录'],
+                ['UPCOMING', '法定披露窗口'],
                 ['TX', '交易记录'],
                 ['FINANCE', '财报报告期'],
               ] as const).map(([key, label]) => (
@@ -1077,7 +1149,7 @@ export default function PortfolioPage() {
               ))}
             </div>
             <span className="text-xs text-fg-muted">
-              仅展示已记录的真实交易与财报期，不伪造未发生日程
+              展示真实交易记录、已披露财报期及交易所法定披露截止日参考，不伪造个股预约日程
             </span>
           </div>
 
@@ -1140,10 +1212,22 @@ export default function PortfolioPage() {
               </div>
             </div>
             {healthJob !== null && (
-              <div className="rounded-lg border border-down/30 bg-down/10 px-3.5 py-2.5 text-xs text-down">
-                已提交体检任务 <span className="num font-semibold">{healthJob.jobId}</span>（{healthJob.status}）。
-                <Link className="ml-2 underline" to={`/tasks?taskId=${encodeURIComponent(healthJob.jobId)}`}>
-                  去任务中心查看实时进度 →
+              <div
+                className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                  healthJob.status === 'ERROR'
+                    ? 'border-danger/30 bg-danger/10 text-danger'
+                    : 'border-down/30 bg-down/10 text-down'
+                }`}
+              >
+                体检任务 <span className="num font-semibold">{healthJob.jobId}</span>：
+                {healthJob.status === 'DONE'
+                  ? '已完成，下方已更新最新报告'
+                  : healthJob.status === 'ERROR'
+                    ? '执行失败，积分已按规则处理'
+                    : `${healthJob.progressText ?? '执行中'}（${healthJob.status}）`}
+                {' · '}
+                <Link className="underline" to={`/tasks?taskId=${encodeURIComponent(healthJob.jobId)}`}>
+                  去任务中心查看 →
                 </Link>
               </div>
             )}
@@ -1166,10 +1250,9 @@ export default function PortfolioPage() {
                   #{report.id} · {report.modelName ?? report.promptVersion} ·{' '}
                   <span className="font-normal text-fg-muted">{formatDateTime(report.createdAt)}</span>
                 </summary>
-                <div
-                  className="mt-3 max-w-none space-y-2 text-sm leading-relaxed text-fg"
-                  dangerouslySetInnerHTML={{ __html: report.sanitizedHtml }}
-                />
+                <div className="mt-3">
+                  <MarkdownView content={report.reportMarkdown || report.sanitizedHtml} />
+                </div>
               </details>
             ))}
             {(reportsQuery.data ?? []).length === 0 && (
@@ -1203,7 +1286,7 @@ export default function PortfolioPage() {
             : null
         }
         currencyMarketValue={
-          activeHolding ? marketTotalByCurrency[activeHolding.currency] : 0
+          activeHolding ? totalAssetsByCurrency[activeHolding.currency] : 0
         }
         transactions={transactions}
         onClose={() => setActiveHoldingId(null)}

@@ -65,6 +65,11 @@ export interface ReportCitation {
   chunkUid: string
   pageNo: number | null
   sectionPath: string | null
+  title?: string | null
+  sourceType?: string | null
+  asOf?: string | null
+  url?: string | null
+  snippet?: string | null
 }
 
 /** 解析 citationsJson：只接受带 chunk_uid 的条目，字段缺失保持 null。 */
@@ -74,16 +79,23 @@ export function parseCitations(raw: string | null | undefined): ReportCitation[]
   }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) {
-      return []
-    }
+    const list = Array.isArray(parsed)
+      ? parsed
+      : typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as { items?: unknown }).items)
+        ? (parsed as { items: unknown[] }).items
+        : []
     const items: ReportCitation[] = []
-    for (const entry of parsed) {
+    for (const entry of list) {
       if (entry === null || typeof entry !== 'object') {
         continue
       }
       const record = entry as Record<string, unknown>
-      const chunkUid = typeof record.chunk_uid === 'string' ? record.chunk_uid : null
+      const chunkUid =
+        typeof record.chunk_uid === 'string'
+          ? record.chunk_uid
+          : typeof record.chunkUid === 'string'
+            ? record.chunkUid
+            : null
       if (chunkUid === null || chunkUid === '') {
         continue
       }
@@ -91,6 +103,23 @@ export function parseCitations(raw: string | null | undefined): ReportCitation[]
         chunkUid,
         pageNo: typeof record.page_no === 'number' ? record.page_no : null,
         sectionPath: typeof record.section_path === 'string' ? record.section_path : null,
+        title: typeof record.title === 'string' ? record.title : null,
+        sourceType: typeof record.source_type === 'string' ? record.source_type : null,
+        asOf: typeof record.as_of === 'string' ? record.as_of : null,
+        url:
+          typeof record.url === 'string'
+            ? record.url
+            : typeof record.sourceUrl === 'string'
+              ? record.sourceUrl
+              : typeof record.source_url === 'string'
+                ? record.source_url
+                : null,
+        snippet:
+          typeof record.snippet === 'string'
+            ? record.snippet
+            : typeof record.note === 'string' && record.note !== ''
+              ? record.note
+              : null,
       })
     }
     return items

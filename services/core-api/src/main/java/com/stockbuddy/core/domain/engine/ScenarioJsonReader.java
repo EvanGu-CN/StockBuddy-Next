@@ -44,7 +44,7 @@ public class ScenarioJsonReader {
         if (root == null) {
             return new Scenarios(null, null, null);
         }
-        JsonNode scenarios = root.path("scenarios");
+        JsonNode scenarios = root.isArray() ? root : root.path("scenarios");
         if (!scenarios.isArray()) {
             return new Scenarios(null, null, null);
         }

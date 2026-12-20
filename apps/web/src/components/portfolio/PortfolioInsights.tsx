@@ -176,25 +176,39 @@ export default function PortfolioInsights({
               ) : (
                 <div className="space-y-2.5 text-xs">
                   {bucket.sortedByWeight.map(({ holding, marketValue }) => {
-                    const weight =
+                    const totalAssets = (bucket.summary?.cash ?? 0) + bucket.totalValue
+                    const stockWeight =
                       bucket.totalValue > 0 ? (marketValue / bucket.totalValue) * 100 : 0
+                    const assetWeight =
+                      totalAssets > 0 ? (marketValue / totalAssets) * 100 : 0
                     return (
                       <div key={`w-${holding.id}`} className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-fg">{holding.stockName}</span>
                           <span className="num text-fg-muted">
-                            {weight.toFixed(1)}% · {formatMoney(marketValue, bucket.currency)}
+                            总资产 {assetWeight.toFixed(1)}% · 股票内 {stockWeight.toFixed(1)}% ·{' '}
+                            {formatMoney(marketValue, bucket.currency)}
                           </span>
                         </div>
                         <div className="h-2 w-full overflow-hidden rounded-full bg-line">
                           <div
                             className="h-full rounded-full bg-ai"
-                            style={{ width: `${Math.min(100, Math.round(weight))}%` }}
+                            style={{ width: `${Math.min(100, Math.round(assetWeight))}%` }}
                           />
                         </div>
                       </div>
                     )
                   })}
+                  {(bucket.summary?.cash ?? 0) > 0 && bucket.totalValue > 0 && (
+                    <div className="flex items-center justify-between border-t border-line pt-2 text-fg-muted">
+                      <span>可用现金缓冲</span>
+                      <span className="num">
+                        {(((bucket.summary?.cash ?? 0) / ((bucket.summary?.cash ?? 0) + bucket.totalValue)) * 100).toFixed(1)}%
+                        {' · '}
+                        {formatMoney(bucket.summary?.cash ?? 0, bucket.currency)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

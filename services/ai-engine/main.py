@@ -145,14 +145,26 @@ class EvalRunRequest(BaseModel):
     strategy: str = "two_stage"
     limit: int | None = None
 
+class TestLlmProfileRequest(BaseModel):
+    api_base: str
+    model_name: str
+    api_key_ciphertext: str
+
+
+class TestSearchProfileRequest(BaseModel):
+    provider_type: str
+    api_base: str
+    search_topic: str | None = None
+    api_key_ciphertext: str
+
 
 class AskStreamRequest(BaseModel):
     """One interactive Ask-DYP round (SSE passthrough, never Kafka)."""
 
     user_id: int | None = None
     conversation_id: str | None = None
-    market: str
-    secid: str
+    market: str | None = None
+    secid: str | None = None
     stock_name: str | None = None
     question: str
     history: list[dict] = Field(default_factory=list)
@@ -247,7 +259,8 @@ async def lifespan(app: FastAPI):
     from agent.ask_dyp import AskDypRunner
 
     app.state.ask_dyp_runner = AskDypRunner(app.state.rag_retriever, llm_client,
-                                            ask_quote_snapshot)
+                                            ask_quote_snapshot,
+                                            fundamental_provider=app.state.fundamental_provider)
     app.state.kafka_worker = None
     if os.getenv("AI_ENGINE_ENABLE_KAFKA", "1") != "0":
         try:
@@ -258,6 +271,7 @@ async def lifespan(app: FastAPI):
             from evidence.pipeline import EvidencePipeline
             from evidence.providers import (AnnouncementEvidenceProvider,
                                             FundamentalEvidenceProvider,
+                                            QuoteEvidenceProvider,
                                             RagEvidenceProvider, TavilySearchProvider)
             from evidence.tool_loop import EvidenceToolLoop
             from evidence.tools import EvidenceToolbox
@@ -270,6 +284,7 @@ async def lifespan(app: FastAPI):
             evidence_pipeline = EvidencePipeline([
                 RagEvidenceProvider(app.state.rag_retriever),
                 FundamentalEvidenceProvider(app.state.fundamental_provider),
+                QuoteEvidenceProvider(app.state.quote_aggregator),
                 AnnouncementEvidenceProvider(),
                 tavily_provider,
             ])
@@ -319,10 +334,10 @@ async def lifespan(app: FastAPI):
             class _RoutingRunner:
                 """Routes each dispatch message to the valuation or research runner."""
 
-                async def run(self, task: dict) -> dict:
+                async def run(self, task: dict, cancel_check=None) -> dict:
                     if str(task.get("batchType", "VALUATION")).upper() == "RESEARCH":
-                        return await research_runner.run(task)
-                    return await valuation_runner.run(task)
+                        return await research_runner.run(task, cancel_check=cancel_check)
+                    return await valuation_runner.run(task, cancel_check=cancel_check)
 
             runner = _RoutingRunner()
 
@@ -518,6 +533,113 @@ async def eval_run(payload: EvalRunRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except EvalBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    cleaned = str(text or "")
+    if secret:
+        cleaned = cleaned.replace(secret, "***")
+    return cleaned[:240]
+
+
+@router.post("/profiles/test-llm")
+async def test_llm_profile(payload: TestLlmProfileRequest) -> dict[str, object]:
+    import time
+    from urllib.parse import urlparse
+    from core.llm_client import LLMClient, LLMError
+
+    api_base = payload.api_base.strip()
+    parsed = urlparse(api_base)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="api_base must be a valid http/https URL")
+    try:
+        api_key = security_crypto.open_secret(payload.api_key_ciphertext)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="无法解密密钥密文") from exc
+
+    started = time.perf_counter()
+    client = LLMClient(api_base=api_base, api_key=api_key, model=payload.model_name.strip(),
+                       timeout_seconds=10.0)
+    try:
+        response = await asyncio.wait_for(
+            client.chat(
+                [{"role": "user", "content": "Reply with OK"}],
+                streaming=False,
+                web_search=False,
+                thinking=False,
+                disable_thinking=True,
+                max_tokens=8,
+            ),
+            timeout=10.0,
+        )
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "ok": True,
+            "latencyMs": latency_ms,
+            "model": response.model or payload.model_name.strip(),
+            "message": "连接成功",
+        }
+    except asyncio.TimeoutError:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {"ok": False, "latencyMs": latency_ms, "model": payload.model_name.strip(), "message": "连接超时（>10s）"}
+    except (LLMError, Exception) as exc:  # noqa: BLE001
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "ok": False,
+            "latencyMs": latency_ms,
+            "model": payload.model_name.strip(),
+            "message": _redact_secret(str(exc), api_key) or type(exc).__name__,
+        }
+
+
+@router.post("/profiles/test-search")
+async def test_search_profile(payload: TestSearchProfileRequest) -> dict[str, object]:
+    import time
+    from urllib.parse import urlparse
+    from evidence.providers import ResolvedSearchConfig, TavilySearchProvider
+
+    api_base = payload.api_base.strip()
+    parsed = urlparse(api_base)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="api_base must be a valid http/https URL")
+    try:
+        api_key = security_crypto.open_secret(payload.api_key_ciphertext)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="无法解密密钥密文") from exc
+
+    provider = TavilySearchProvider("", max_results=2, timeout_seconds=10.0)
+    config = ResolvedSearchConfig(
+        provider_type=payload.provider_type.strip().upper(),
+        provider_name="connectivity-test",
+        api_base=api_base,
+        api_key=api_key,
+        search_topic=(payload.search_topic or "").strip(),
+        source="USER",
+    )
+    started = time.perf_counter()
+    try:
+        items, _downgraded = await asyncio.wait_for(
+            provider._search_with_config("贵州茅台 财报", "A_SHARE", "1.600519", config),
+            timeout=10.0,
+        )
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "ok": True,
+            "latencyMs": latency_ms,
+            "hits": len(items),
+            "message": f"连接成功，返回 {len(items)} 条结果",
+        }
+    except asyncio.TimeoutError:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {"ok": False, "latencyMs": latency_ms, "hits": 0, "message": "连接超时（>10s）"}
+    except Exception as exc:  # noqa: BLE001
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "ok": False,
+            "latencyMs": latency_ms,
+            "hits": 0,
+            "message": _redact_secret(str(exc), api_key) or type(exc).__name__,
+        }
 
 
 @router.post("/crypto/seal-key")

@@ -140,6 +140,16 @@ def test_hk_payload_without_table_is_empty():
     assert parse_hk_payload(json.dumps({"data": {"zyzb_abgq": []}})) == []
 
 
+def test_hk_payload_detects_cny_reporting_currency_from_metadata_or_headers():
+    row = _hk_row("26-09-30", "19.6970", "--", "6085.79亿", "1777.27亿", "9.18", "6.69", "15.03")
+    by_field = json.dumps({"status": 1, "data": {"bz": "人民币", "zyzb_abgq": [_HK_HEADERS, row]}}, ensure_ascii=False)
+    assert parse_hk_payload(by_field)[0]["currency"] == "CNY"
+
+    cny_headers = [cell.replace("(元)", "(人民币元)") for cell in _HK_HEADERS]
+    by_header = json.dumps({"status": 1, "data": {"zyzb_abgq": [cny_headers, row]}}, ensure_ascii=False)
+    assert parse_hk_payload(by_header)[0]["currency"] == "CNY"
+
+
 def test_urls_are_whitelisted_and_carry_the_exchange_prefixed_code():
     a_url = build_fundamental_url("A_SHARE", "1.601318")
     assert a_url.startswith("https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/ZYZBAjaxNew?")

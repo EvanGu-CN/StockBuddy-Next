@@ -136,3 +136,44 @@ def test_route_returns_the_provider_payload(client):
 
     assert response.status_code == 200
     assert response.json()["items"][0]["title"] == "贵州茅台"
+
+
+async def test_concurrent_fetch_isolates_slow_timeout_and_caches_success():
+    import asyncio
+    import time
+
+    calls = {"fast": 0}
+
+    class _MixedCninfo:
+        async def fetch_feed(self, secid, limit=10):
+            if secid == "1.600519":
+                calls["fast"] += 1
+                await asyncio.sleep(0.05)
+                return [{"market": "A_SHARE", "secid": secid, "title": "贵州茅台公告",
+                         "url": "https://static.cninfo.com.cn/a.PDF",
+                         "publishedAt": "2026-12-01T00:00:00+08:00",
+                         "eventType": "ANNOUNCEMENT", "keyAmount": None, "source": "CNINFO"}]
+            await asyncio.sleep(1.5)
+            return []
+
+    provider = WatchlistNewsProvider(
+        cninfo=_MixedCninfo(),
+        hkex=object(),
+        per_item_timeout_seconds=0.25,
+        cache_ttl_seconds=30.0,
+    )
+    started = time.perf_counter()
+    result = await provider.fetch([
+        {"market": "A_SHARE", "secid": "1.600519", "stockName": "贵州茅台"},
+        {"market": "A_SHARE", "secid": "1.000001", "stockName": "慢速标的"},
+    ])
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.9
+    assert len(result["items"]) == 1
+    assert result["failures"] == [{"secid": "1.000001", "stockName": "慢速标的", "reason": "upstream_timeout"}]
+
+    # 成功的标的在 TTL 内直接命中缓存
+    cached = await provider.fetch([{"market": "A_SHARE", "secid": "1.600519", "stockName": "贵州茅台"}])
+    assert len(cached["items"]) == 1
+    assert calls["fast"] == 1

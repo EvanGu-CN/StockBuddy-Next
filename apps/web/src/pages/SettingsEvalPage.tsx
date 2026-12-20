@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import { useActiveAiProfile, useDefaultAiSource, useUserSettings } from '../api/hooks'
-import type { AiProfile, SearchProfile, SearchProviderType } from '../api/types'
+import type { AiProfile, ConnectivityTestResult, SearchProfile, SearchProviderType } from '../api/types'
 import { useConfirm } from '../components/ConfirmDialog'
 import ErrorState from '../components/ErrorState'
 import Modal from '../components/Modal'
@@ -572,6 +572,8 @@ function SearchProfilesCard() {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState<SearchProfile | null>(null)
+  const [testingId, setTestingId] = useState<number | null>(null)
+  const [testResults, setTestResults] = useState<Record<number, ConnectivityTestResult>>({})
 
   const searchProfilesQuery = useQuery({
     queryKey: ['search-profiles'],
@@ -646,6 +648,28 @@ function SearchProfilesCard() {
     },
     onError: (err) => setError(errorText(err, '删除搜索配置失败')),
   })
+
+  const testSearchProfile = async (profile: SearchProfile) => {
+    setTestingId(profile.id)
+    try {
+      const res = await api.settings.testSearchProfile(profile.id)
+      setTestResults((current) => ({ ...current, [profile.id]: res }))
+      if (res.ok) {
+        toast.success(`「${profile.providerName}」连通成功 · ${res.latencyMs}ms`)
+      } else {
+        toast.error(`「${profile.providerName}」测试失败：${res.message}`)
+      }
+    } catch (err) {
+      const msg = errorText(err, '测试失败')
+      setTestResults((current) => ({
+        ...current,
+        [profile.id]: { ok: false, latencyMs: 0, message: msg, hits: 0, model: null },
+      }))
+      toast.error(msg)
+    } finally {
+      setTestingId((current) => (current === profile.id ? null : current))
+    }
+  }
 
   const handleDelete = async (profile: SearchProfile) => {
     const ok = await confirm({
@@ -800,12 +824,31 @@ function SearchProfilesCard() {
                 )}
               </div>
               <div className="mt-0.5 truncate font-mono text-[11px] text-fg-muted">{profile.apiBase}</div>
+              {testResults[profile.id] !== undefined && (
+                <div
+                  className={`mt-1 text-[11px] ${
+                    testResults[profile.id].ok ? 'text-success' : 'text-danger'
+                  }`}
+                >
+                  {testResults[profile.id].ok
+                    ? `连通 · ${testResults[profile.id].latencyMs}ms · ${testResults[profile.id].message}`
+                    : `失败 · ${testResults[profile.id].message}`}
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-right">
               <div className="mr-1">
                 <div className="font-mono text-xs font-medium text-ai">{profile.keyHint ?? '***'}</div>
                 <div className="text-[10px] text-fg-muted">密文已保存</div>
               </div>
+              <button
+                type="button"
+                className="btn-ghost shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                disabled={testingId === profile.id}
+                onClick={() => void testSearchProfile(profile)}
+              >
+                {testingId === profile.id ? '测试中…' : '测试连通性'}
+              </button>
               {profile.active ? (
                 <button
                   type="button"
@@ -867,6 +910,8 @@ export default function SettingsEvalPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [editingProfile, setEditingProfile] = useState<AiProfile | null>(null)
+  const [testingProfileId, setTestingProfileId] = useState<number | null>(null)
+  const [profileTestResults, setProfileTestResults] = useState<Record<number, ConnectivityTestResult>>({})
 
   const pointsQuery = useQuery({ queryKey: ['points'], queryFn: api.points.summary })
   const ledgerQuery = useQuery({ queryKey: ['points-ledger'], queryFn: () => api.points.ledger(50) })
@@ -919,6 +964,28 @@ export default function SettingsEvalPage() {
     },
     onError: (err) => setError(errorText(err, '删除密钥失败')),
   })
+
+  const testAiProfile = async (profile: AiProfile) => {
+    setTestingProfileId(profile.id)
+    try {
+      const res = await api.settings.testProfile(profile.id)
+      setProfileTestResults((current) => ({ ...current, [profile.id]: res }))
+      if (res.ok) {
+        toast.success(`「${profile.providerName}」连通成功 · ${res.latencyMs}ms`)
+      } else {
+        toast.error(`「${profile.providerName}」测试失败：${res.message}`)
+      }
+    } catch (err) {
+      const msg = errorText(err, '测试失败')
+      setProfileTestResults((current) => ({
+        ...current,
+        [profile.id]: { ok: false, latencyMs: 0, message: msg, hits: null, model: profile.modelName },
+      }))
+      toast.error(msg)
+    } finally {
+      setTestingProfileId((current) => (current === profile.id ? null : current))
+    }
+  }
 
   const handleDeleteProfile = async (profile: AiProfile) => {
     const ok = await confirm({
@@ -1189,12 +1256,31 @@ export default function SettingsEvalPage() {
                     )}
                   </div>
                   <div className="truncate text-[11px] text-fg-muted">{profile.apiBase}</div>
+                  {profileTestResults[profile.id] !== undefined && (
+                    <div
+                      className={`mt-1 text-[11px] ${
+                        profileTestResults[profile.id].ok ? 'text-success' : 'text-danger'
+                      }`}
+                    >
+                      {profileTestResults[profile.id].ok
+                        ? `连通 · ${profileTestResults[profile.id].latencyMs}ms · ${profileTestResults[profile.id].model ?? profile.modelName}`
+                        : `失败 · ${profileTestResults[profile.id].message}`}
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-right">
                   <div className="mr-1">
                     <div className="font-mono text-xs font-medium text-ai">{profile.keyHint ?? '***'}</div>
                     <div className="text-[10px] text-fg-muted">密文已保存</div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn-ghost shrink-0 !min-h-[30px] !px-2.5 !py-1 !text-xs"
+                    disabled={testingProfileId === profile.id}
+                    onClick={() => void testAiProfile(profile)}
+                  >
+                    {testingProfileId === profile.id ? '测试中…' : '测试连通性'}
+                  </button>
                   {!profile.active && (
                     <button
                       type="button"

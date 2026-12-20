@@ -170,18 +170,19 @@ export default function LoginPage() {
             </div>
           )}
 
-          <div className="mb-6 flex rounded-xl border border-line bg-surface p-1">
+          <div role="tablist" aria-label="登录或注册" className="mb-6 flex rounded-xl border border-line bg-surface p-1">
             {(['login', 'register'] as const).map((item) => (
               <button
                 key={item}
                 type="button"
+                role="tab"
+                aria-selected={mode === item}
                 disabled={submitting}
                 onClick={() => switchMode(item)}
-                aria-pressed={mode === item}
-                className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold transition ${
+                className={`flex-1 rounded-lg border px-3 py-2 text-sm font-semibold transition ${
                   mode === item
-                    ? 'bg-primary text-primary-fg shadow-card'
-                    : 'text-fg-muted hover:text-fg'
+                    ? 'border-ai/50 bg-primary text-primary-fg shadow-card'
+                    : 'border-transparent bg-transparent text-fg-muted hover:text-fg'
                 }`}
               >
                 {item === 'login' ? '登录' : '注册'}

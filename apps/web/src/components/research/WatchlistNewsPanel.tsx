@@ -47,7 +47,18 @@ export default function WatchlistNewsPanel() {
   })
 
   if (feedQuery.isPending) {
-    return <SkeletonText lines={6} />
+    return (
+      <div className="space-y-3 rounded-xl border border-line bg-surface p-4">
+        <div className="flex items-center gap-2 text-xs text-fg-muted">
+          <span
+            aria-hidden="true"
+            className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-ai"
+          />
+          <span>正在并发抓取自选股最新公告与动态…</span>
+        </div>
+        <SkeletonText lines={6} />
+      </div>
+    )
   }
   if (feedQuery.isError) {
     return (
@@ -68,8 +79,13 @@ export default function WatchlistNewsPanel() {
           {feed.perItem} 条
           {feed.skipped > 0 ? ` · ${feed.skipped} 只未纳入（上限 8 只）` : ''}
         </span>
-        <button className="btn-ghost text-xs" onClick={() => void feedQuery.refetch()}>
-          重新抓取
+        <button
+          type="button"
+          className="btn-ghost text-xs"
+          disabled={feedQuery.isFetching}
+          onClick={() => void feedQuery.refetch()}
+        >
+          {feedQuery.isFetching ? '抓取中…' : '重新抓取'}
         </button>
       </div>
 
@@ -125,7 +141,9 @@ export default function WatchlistNewsPanel() {
 
       {feed.items.length === 0 && (
         <div className="rounded-xl border border-line bg-ink/40 px-3 py-8 text-center text-xs text-slate-500">
-          本次没有取到可展示的公告；失败原因见下方，未用占位内容填充。
+          {feed.failures.length > 0
+            ? '本次没有取到可展示的公告；失败原因见下方，未用占位内容填充。'
+            : feed.note ?? '暂无可展示的自选动态，请先添加自选股或稍后再试。'}
         </div>
       )}
 

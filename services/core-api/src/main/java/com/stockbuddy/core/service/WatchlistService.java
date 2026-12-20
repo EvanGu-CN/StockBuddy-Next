@@ -319,24 +319,37 @@ public class WatchlistService {
         for (BigDecimal value : sell) {
             requirePositive(value);
         }
-        for (int i = 0; i < buyCount; i++) {
-            if (buy.get(i) == null) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "启用的买入档位不能为空: " + (i + 1));
-            }
-            if (i > 0 && buy.get(i - 1).compareTo(buy.get(i)) <= 0) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "买入价必须严格递减: buy_" + i + " > buy_" + (i + 1));
-            }
-        }
-        for (int i = 0; i < sellCount; i++) {
-            if (sell.get(i) == null) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "启用的卖出档位不能为空: " + (i + 1));
-            }
-            if (i > 0 && sell.get(i - 1).compareTo(sell.get(i)) >= 0) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "卖出价必须严格递增: sell_" + i + " < sell_" + (i + 1));
-            }
-        }
-        if (buy.get(0).compareTo(sell.get(0)) >= 0) {
+        validateSidePrices(buyCount, buy, true, "买入");
+        validateSidePrices(sellCount, sell, false, "卖出");
+        if (buy.get(0) != null && sell.get(0) != null && buy.get(0).compareTo(sell.get(0)) >= 0) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "最低买入价必须小于最低卖出价");
+        }
+    }
+
+    private void validateSidePrices(int enabledCount, List<BigDecimal> prices, boolean decreasing, String sideLabel) {
+        boolean seenEmpty = false;
+        BigDecimal prev = null;
+        for (int i = 0; i < enabledCount; i++) {
+            BigDecimal curr = prices.get(i);
+            if (curr == null) {
+                seenEmpty = true;
+                continue;
+            }
+            if (seenEmpty) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                        "启用的" + sideLabel + "价必须从第 1 档连续填写，不能跳档（" + (i + 1) + " 档前有空缺）");
+            }
+            if (prev != null) {
+                boolean orderOk = decreasing ? prev.compareTo(curr) > 0 : prev.compareTo(curr) < 0;
+                if (!orderOk) {
+                    String prefix = decreasing ? "buy_" : "sell_";
+                    String op = decreasing ? " > " : " < ";
+                    String rule = decreasing ? "递减" : "递增";
+                    throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                            sideLabel + "价必须严格" + rule + ": " + prefix + i + op + prefix + (i + 1));
+                }
+            }
+            prev = curr;
         }
     }
 

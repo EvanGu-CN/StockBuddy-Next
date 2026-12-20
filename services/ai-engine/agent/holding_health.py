@@ -17,11 +17,13 @@ from core.llm_provider import ByokProfileError, ResolvedLLM, make_task_resolver
 PROMPT_VERSION = "holding-health-v1"
 ENGINE_NAME = "holding-health-deterministic-v1"
 
-SYSTEM_PROMPT = """你是严谨的持仓风险体检助手。只根据给定的脱敏持仓快照分析：
-1. 集中度、币种暴露、档位偏离与纪律风险；
-2. 严禁给出任何买入价、卖出价、目标价或分档建议；
-3. 缺失数据必须明确说“数据缺失”，不得猜测或补零；
-4. 用中文输出 200 字以内的要点。"""
+SYSTEM_PROMPT = """你是严谨的持仓风险体检助手。只根据给定的脱敏持仓快照与规则分析事实作答：
+1. 分币种独立评估集中度、现金缓冲（股票仓位 vs 现金占比）、档位偏离与纪律风险，不得跨币种 1:1 相加；
+2. 若快照已提供 totalAssets/equityPct/cashPct 或 ladder 档位偏离，必须直接结合它们给出实质建议，禁止误称“数据缺失”；
+3. 严禁给出任何买入价、卖出价、目标价或分档建议；
+4. 严禁输出英文内部字段名（如 focusNote、totalAssets 等）；若未指定重点关注项，直接围绕组合整体结构解读，不要提及“未提供重点关注”；
+5. 真正缺失的数据才明确说“数据缺失”，不得猜测或补零；
+6. 用中文输出 260 字以内的要点。"""
 
 
 class HoldingHealthRunner:
@@ -51,8 +53,10 @@ class HoldingHealthRunner:
         await self._emit(emit, 5, "discipline", "纪律提醒", {"flags": analysis["flags"]})
         report = self._compose(snapshot, analysis)
         usage = {"promptTokens": 0, "completionTokens": 0}
+        focus_note = str((task.get("input") or {}).get("note") or "").strip()
         narrative, usage = await self._narrative(snapshot, analysis, usage,
-                                                 task.get("deadlineEpochMs"), llm)
+                                                 task.get("deadlineEpochMs"), llm,
+                                                 focus_note=focus_note)
         if narrative:
             report += "\n\n## 七、AI 解读\n\n" + narrative
         await self._emit(emit, 6, "compose", "生成报告", {"chars": len(report)})
@@ -95,6 +99,14 @@ class HoldingHealthRunner:
             cash = _number(block.get("cash")) or 0.0
             holdings = block.get("holdings") or []
             quote_missing = bool(block.get("quoteMissing"))
+            total_assets = (cash + market_value) if (not quote_missing and market_value is not None) else None
+            equity_pct = (round(market_value / total_assets * 100, 2)
+                          if (total_assets is not None and total_assets > 0 and market_value is not None)
+                          else None)
+            cash_pct = (round(cash / total_assets * 100, 2)
+                        if (total_assets is not None and total_assets > 0)
+                        else None)
+
             if quote_missing or market_value is None or market_value <= 0:
                 concentration[currency] = {
                     "available": False,
@@ -110,23 +122,37 @@ class HoldingHealthRunner:
                 top1 = weights[0][1] if weights else 0.0
                 top5 = sum(item[1] for item in weights[:5])
                 hhi = sum(item[1] ** 2 for item in weights)
+                top1_assets_pct = (round(top1 * equity_pct / 100, 2)
+                                   if equity_pct is not None else None)
                 concentration[currency] = {
                     "available": True,
                     "top1Pct": round(top1, 2),
                     "top5Pct": round(top5, 2),
                     "hhi": round(hhi, 2),
                     "top1Name": weights[0][0] if weights else None,
+                    "top1TotalAssetsPct": top1_assets_pct,
+                    "equityPct": equity_pct,
+                    "cashPct": cash_pct,
                     "level": "高度集中" if top1 > 50 else ("较集中" if top1 > 30 else "相对分散"),
                 }
                 if top1 > 50:
-                    flags.append(f"{currency} 单一持仓占比 {top1:.2f}%，集中度偏高。")
+                    if equity_pct is not None and equity_pct < 30:
+                        flags.append(
+                            f"{currency} 股票内单一持仓占比 {top1:.2f}%，但当前股票仓位仅 {equity_pct:.2f}%"
+                            f"（占总资产 {top1_assets_pct:.2f}%），保留了 {cash_pct:.2f}% 现金缓冲。"
+                        )
+                    else:
+                        flags.append(f"{currency} 单一持仓占比 {top1:.2f}%，集中度偏高。")
                 elif top1 > 30:
                     flags.append(f"{currency} 第一大持仓占比 {top1:.2f}%，建议关注集中度。")
 
             currency_rows.append({
                 "currency": currency,
                 "cash": cash,
-                "marketValue": market_value,
+                "marketValue": None if quote_missing else market_value,
+                "totalAssets": total_assets,
+                "equityPct": equity_pct,
+                "cashPct": cash_pct,
                 "quoteMissing": quote_missing,
             })
             for holding in holdings:
@@ -155,23 +181,18 @@ class HoldingHealthRunner:
                 elif row["zone"] == "卖出区":
                     flags.append(f"{holding.get('stockName')} 已进入卖出区，请按既定纪律复核。")
 
-        total_mv = sum(row["marketValue"] for row in currency_rows
-                       if row["marketValue"] is not None)
+        # 分币种独立统计总资产、股票仓位与现金缓冲，严禁跨币种 1:1 混算
         currency_exposure = []
         for row in currency_rows:
-            if row["marketValue"] is None or total_mv <= 0:
-                share = None
-            else:
-                share = round(row["marketValue"] / total_mv * 100, 2)
             currency_exposure.append({
                 "currency": row["currency"],
+                "cash": round(row["cash"], 2),
                 "marketValue": row["marketValue"],
-                "sharePct": share,
-                "cash": row["cash"],
+                "totalAssets": round(row["totalAssets"], 2) if row["totalAssets"] is not None else None,
+                "equityPct": row["equityPct"],
+                "cashPct": row["cashPct"],
+                "quoteMissing": row["quoteMissing"],
             })
-        for row in currency_exposure:
-            if row["sharePct"] is not None and row["sharePct"] > 80:
-                flags.append(f"{row['currency']} 市值占比 {row['sharePct']:.2f}%，币种集中度偏高。")
 
         if not flags:
             flags.append("未发现显著集中度或档位偏离风险，请继续按既定纪律执行。")
@@ -187,31 +208,43 @@ class HoldingHealthRunner:
                  f"生成时间：{snapshot.get('generatedAt', '—')}", "",
                  "> 分币种独立分析，不做汇率折算；本报告不输出任何买卖目标价。", "",
                  "## 一、组合概览", "",
-                 "| 币种 | 现金 | 持仓市值 | 币种市值占比 | 集中度 |",
-                 "| --- | ---: | ---: | ---: | --- |"]
+                 "| 币种 | 现金 | 持仓市值 | 总资产 | 股票仓位 / 现金占比 | 集中度 |",
+                 "| --- | ---: | ---: | ---: | ---: | --- |"]
         exposure = {row["currency"]: row for row in analysis["currency"]["exposure"]}
         for currency, item in analysis["concentration"].items():
             row = exposure.get(currency, {})
             market_value = "缺失" if row.get("marketValue") is None else f"{row.get('marketValue'):.2f}"
-            share = "—" if row.get("sharePct") is None else f"{row.get('sharePct'):.2f}%"
+            total_assets = "缺失" if row.get("totalAssets") is None else f"{row.get('totalAssets'):.2f}"
+            ratio = (f"{row['equityPct']:.2f}% / {row['cashPct']:.2f}%"
+                     if row.get("equityPct") is not None and row.get("cashPct") is not None else "—")
             level = item.get("level") if item.get("available") else item.get("reason", "不可用")
-            lines.append(f"| {currency} | {row.get('cash', 0):.2f} | {market_value} | {share} | {level} |")
+            lines.append(
+                f"| {currency} | {row.get('cash', 0):.2f} | {market_value} | {total_assets} | {ratio} | {level} |"
+            )
 
         lines += ["", "## 二、集中度", ""]
         for currency, item in analysis["concentration"].items():
             if not item.get("available"):
                 lines.append(f"- {currency}：{item.get('reason')}，集中度不计算。")
             else:
+                asset_note = (f"，占含现金总资产 {item['top1TotalAssetsPct']:.2f}%"
+                              if item.get("top1TotalAssetsPct") is not None else "")
                 lines.append(
-                    f"- {currency}：Top1 {item['top1Pct']:.2f}%"
-                    f"（{item.get('top1Name') or '—'}），Top5 {item['top5Pct']:.2f}%，"
+                    f"- {currency}：股票内 Top1 {item['top1Pct']:.2f}%"
+                    f"（{item.get('top1Name') or '—'}{asset_note}），Top5 {item['top5Pct']:.2f}%，"
                     f"HHI {item['hhi']:.2f}，判定为{item['level']}。"
                 )
 
         lines += ["", "## 三、币种暴露", ""]
         for row in analysis["currency"]["exposure"]:
-            share = "—" if row["sharePct"] is None else f"{row['sharePct']:.2f}%"
-            lines.append(f"- {row['currency']}：现金 {row['cash']:.2f}，市值占比 {share}。")
+            if row.get("totalAssets") is None:
+                lines.append(f"- {row['currency']}：现金 {row['cash']:.2f}，持仓市值缺失，股票/现金占比暂不计算。")
+            else:
+                lines.append(
+                    f"- {row['currency']}：可用现金 {row['cash']:.2f}（占比 {row['cashPct']:.2f}%），"
+                    f"持仓市值 {row['marketValue']:.2f}（股票仓位 {row['equityPct']:.2f}%），"
+                    f"分币种总资产 {row['totalAssets']:.2f}。"
+                )
 
         lines += ["", "## 四、档位偏离", ""]
         if analysis["ladder"]["rows"]:
@@ -235,17 +268,23 @@ class HoldingHealthRunner:
     async def _narrative(self, snapshot: dict[str, Any], analysis: dict[str, Any],
                          usage: dict[str, int],
                          deadline_epoch_ms: int | None = None,
-                         llm: Any | None = None) -> tuple[str | None, dict[str, int]]:
+                         llm: Any | None = None,
+                         *,
+                         focus_note: str = "") -> tuple[str | None, dict[str, int]]:
         if llm is None:
             return None, usage
-        facts = {
+        facts: dict[str, Any] = {
             "concentration": analysis["concentration"],
             "currency": analysis["currency"],
+            "ladder": analysis["ladder"],
             "flags": analysis["flags"],
         }
+        cleaned_focus = (focus_note or "").strip()
+        if cleaned_focus:
+            facts["用户重点关注"] = cleaned_focus
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"持仓分析事实：{facts}\n请给出 200 字以内的要点。"},
+            {"role": "user", "content": f"持仓分析事实：{facts}\n请给出 260 字以内的要点。"},
         ]
         try:
             response = await llm.chat(messages, streaming=False, web_search=False,

@@ -300,6 +300,7 @@ export default function TradeDrawer({
       if (holding === null) {
         throw new Error('未解析到目标持仓')
       }
+      const cashOnly = txType === 'DIVIDEND' || txType === 'FEE' || txType === 'ADJUSTMENT'
       const payload: TransactionInput = {
         holdingId: holding.id,
         stockName: holding.stockName,
@@ -307,8 +308,8 @@ export default function TradeDrawer({
         secid: holding.secid,
         txType,
         tradeDate,
-        quantity: quantity.trim() === '' ? 0 : Number(quantity),
-        price: price.trim() === '' ? 0 : Number(price),
+        quantity: cashOnly || quantity.trim() === '' ? 0 : Number(quantity),
+        price: cashOnly || price.trim() === '' ? 0 : Number(price),
         fee: fee.trim() === '' ? 0 : Number(fee),
         cashAmount: cashAmount.trim() === '' ? null : Number(cashAmount),
         note: note.trim() || null,

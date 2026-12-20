@@ -110,7 +110,7 @@ export default function HoldingDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[60] flex justify-end bg-black/55 backdrop-blur-sm"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose()
@@ -121,7 +121,8 @@ export default function HoldingDrawer({
         role="dialog"
         aria-modal="true"
         aria-label={`${holding.stockName} 持仓详情`}
-        className="animate-drawer-in flex h-full w-full max-w-[520px] flex-col border-l border-line bg-panel shadow-pop"
+        style={{ backgroundColor: 'rgb(var(--sb-panel))' }}
+        className="relative isolate flex h-full w-full max-w-[520px] flex-col border-l border-line bg-panel shadow-pop"
       >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div>
@@ -211,8 +212,8 @@ export default function HoldingDrawer({
           {/* 目标仓位规划 */}
           <section className="rounded-xl border border-line bg-panel p-4 space-y-2.5">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-fg">目标仓位与调仓参考（{holding.currency} 股票口径）</h3>
-              <span className="num text-fg-muted">当前占同币种 {actualWeightPct.toFixed(1)}%</span>
+              <h3 className="font-bold text-fg">目标仓位与调仓参考（{holding.currency} 含现金总资产口径）</h3>
+              <span className="num text-fg-muted">占同币种总资产 {actualWeightPct.toFixed(1)}%</span>
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -263,7 +264,11 @@ export default function HoldingDrawer({
                     </div>
                     <div className="num text-right">
                       <div className="text-fg">
-                        {tx.quantity > 0 ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatNumber(tx.price, 3)}` : '—'}
+                        {tx.quantity > 0
+                          ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatNumber(tx.price, 3)}`
+                          : tx.cashAmount !== null
+                            ? formatMoney(tx.cashAmount, tx.currency)
+                            : EMPTY}
                       </div>
                       {tx.realizedPnl !== null && (
                         <div className={trendClass(tx.realizedPnl)}>

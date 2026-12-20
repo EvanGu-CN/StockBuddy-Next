@@ -11,10 +11,16 @@ import PageHeader from '../components/PageHeader'
 import { useToast } from '../components/Toast'
 import { errorText } from '../lib/errors'
 
-const STARTER_QUESTIONS = [
+const BOUND_STARTER_QUESTIONS = [
   '这家公司的护城河未来 5 年会变宽还是变窄？',
   '当前估值与分红回购政策是否具备足够的安全边际？',
   '这家公司最大的长期风险和核心跟踪指标是什么？',
+] as const
+
+const FREE_STARTER_QUESTIONS = [
+  '高股息策略在利率下行周期最大的价值陷阱是什么？',
+  '如何区分一家公司是“短期需求波动”还是“商业模式被颠覆”？',
+  '面对重仓股大幅回撤时，价值投资者应该核对哪些基本面问题？',
 ] as const
 
 function normalizeCitations(json: string | null | undefined): AskCitation[] {
@@ -161,6 +167,7 @@ export default function AskDypPage() {
     setStreaming(true)
 
     let targetConversationId = conversationId
+    let completedOk = false
     try {
       if (targetConversationId <= 0) {
         const stock = watchlist.find((item) => item.id === bindStockId) ?? null
@@ -183,15 +190,18 @@ export default function AskDypPage() {
           onDelta: (text) => setDraft((current) => current + text),
           onCitation: (citation) => setLiveCitations((current) => [...current, citation]),
           onDone: (payload) => {
+            completedOk = true
             setDraft(payload.content)
             setTokenNote(
               `本轮 Token：输入 ${payload.promptTokens ?? '—'} / 输出 ${payload.completionTokens ?? '—'}`,
             )
+            setStreaming(false)
           },
           onError: (payload) => {
             setError(
               `${payload.code}：${payload.message}${payload.refunded ? '（本轮积分已幂等退回）' : ''}`,
             )
+            setStreaming(false)
           },
         },
         defaultAiSource,
@@ -201,7 +211,10 @@ export default function AskDypPage() {
     } finally {
       setStreaming(false)
       setPendingQuestion(null)
-      if (targetConversationId > 0) {
+      if (targetConversationId > 0 && completedOk) {
+        await queryClient.refetchQueries({ queryKey: ['ask-detail', targetConversationId] })
+        setDraft('')
+      } else if (targetConversationId > 0) {
         void queryClient.invalidateQueries({ queryKey: ['ask-detail', targetConversationId] })
       }
       void queryClient.invalidateQueries({ queryKey: ['ask-conversations'] })
@@ -261,7 +274,7 @@ export default function AskDypPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5 overflow-x-hidden">
       <PageHeader
         title="问段永平"
         subtitle="打开即可提问；绑定自选公司后检索严格隔离在对应 (market, secid) 证据范围内，失败按轮自动退款。"
@@ -282,9 +295,9 @@ export default function AskDypPage() {
         </div>
       )}
 
-      <div className="grid gap-5 xl:grid-cols-[280px_1fr]">
+      <div className="grid min-w-0 gap-5 xl:grid-cols-[280px_1fr]">
         {/* 左栏：历史对话列表 */}
-        <section className="card space-y-3 p-3.5">
+        <section className="card min-w-0 space-y-3 p-3.5">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-sm font-bold text-fg">对话历史</h2>
             <span className="num text-xs text-fg-muted">
@@ -316,7 +329,7 @@ export default function AskDypPage() {
                 >
                   <div className="truncate text-sm font-semibold text-fg">{conversation.title}</div>
                   <div className="mt-0.5 text-xs text-fg-muted">
-                    {conversation.contextMarket === null
+                    {!conversation.contextMarket || !conversation.contextSecid
                       ? '自由理念'
                       : `${conversation.contextMarket === 'A_SHARE' ? 'A股' : '港股'} ${conversation.contextSecid}`}{' '}
                     · {conversation.messageCount} 条
@@ -333,7 +346,7 @@ export default function AskDypPage() {
         </section>
 
         {/* 右栏：开箱即聊对话区 */}
-        <section className="card flex min-h-[560px] flex-col p-0 overflow-hidden">
+        <section className="card flex min-h-[560px] min-w-0 flex-col overflow-hidden p-0">
           {/* 顶部上下文栏 */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3">
             {conversationId > 0 ? (
@@ -367,7 +380,7 @@ export default function AskDypPage() {
               </>
             ) : (
               <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <div className="min-w-0 flex flex-wrap items-center gap-1.5 text-xs">
                   <span className="font-semibold text-fg-muted">绑定上下文：</span>
                   <button
                     type="button"
@@ -423,7 +436,7 @@ export default function AskDypPage() {
                   </p>
                 </div>
                 <div className="grid gap-2 sm:grid-cols-3">
-                  {STARTER_QUESTIONS.map((sample) => (
+                  {(bindStockId > 0 ? BOUND_STARTER_QUESTIONS : FREE_STARTER_QUESTIONS).map((sample) => (
                     <button
                       key={sample}
                       type="button"
@@ -442,10 +455,10 @@ export default function AskDypPage() {
               return (
                 <div
                   key={item.id}
-                  className={`rounded-2xl px-4 py-3 text-sm ${
+                  className={`min-w-0 break-words rounded-2xl px-4 py-3 text-sm ${
                     item.role === 'USER'
-                      ? 'ml-auto max-w-[82%] bg-primary text-primary-fg'
-                      : 'mr-auto max-w-[92%] border border-line bg-surface text-fg'
+                      ? 'ml-auto max-w-[88%] sm:max-w-[82%] bg-primary text-primary-fg'
+                      : 'mr-auto max-w-full sm:max-w-[92%] border border-line bg-surface text-fg'
                   }`}
                 >
                   {item.role === 'USER' ? (
@@ -462,9 +475,19 @@ export default function AskDypPage() {
                         Token {item.promptTokens ?? '—'} / {item.completionTokens ?? '—'} ·{' '}
                         {item.modelName ?? '—'}
                       </span>
-                      <div className="flex flex-wrap items-center gap-3">
-                        {msgCites.length > 0 && (
-                          <span>引用 {msgCites.length} 条</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {msgCites.map((cite, idx) =>
+                          cite.chunkUid ? (
+                            <button
+                              key={`${item.id}-${cite.chunkUid}-${idx}`}
+                              type="button"
+                              onClick={() => handleCitationClick(cite.chunkUid!)}
+                              className="max-w-[200px] truncate rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-[11px] text-ai hover:brightness-95"
+                              title={cite.title ?? cite.chunkUid}
+                            >
+                              [{cite.chunkUid}]
+                            </button>
+                          ) : null,
                         )}
                         <button
                           type="button"
@@ -531,16 +554,16 @@ export default function AskDypPage() {
               </div>
             )}
 
-            {liveCitations.length > 0 && activeCitation === null && (
+            {liveCitations.length > 0 && (
               <div className="rounded-xl border border-line bg-surface p-3 text-xs space-y-1.5">
-                <div className="font-semibold text-fg">本轮命中证据（点击可展开）</div>
+                <div className="font-semibold text-fg">本轮命中证据（点击可切换核验）</div>
                 <div className="flex flex-wrap gap-1.5">
                   {liveCitations.map((cite, index) => (
                     <button
                       key={`${cite.chunkUid ?? index}`}
                       type="button"
                       onClick={() => setActiveCitation(cite)}
-                      className="rounded border border-ai-border bg-ai-bg px-2 py-0.5 font-mono text-ai hover:brightness-95"
+                      className="max-w-full truncate rounded border border-ai-border bg-ai-bg px-2 py-0.5 font-mono text-ai hover:brightness-95"
                     >
                       [{cite.chunkUid ?? `证据 ${index + 1}`}]
                     </button>

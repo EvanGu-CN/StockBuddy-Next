@@ -159,3 +159,16 @@ def test_search_keeps_backward_compatible_shape():
     assert isinstance(hits, list) and hits
     assert {"chunk_uid", "content", "score", "page_no", "section_path",
             "is_table", "market", "secid"} <= set(hits[0])
+
+
+def test_chinese_query_matches_english_and_chinese_chunks_via_bm25_sparse():
+    retriever = HybridRetriever()
+    retriever.upsert_chunks([
+        _chunk("en-1", "Example Data: PingAn A-Share 2025 Annual Report Operating Revenue: 800.0 CNY billion, Gross Margin: 30.5%"),
+        _chunk("zh-1", "2026 年中期报告：公司营业收入稳健增长，分红率保持稳定。"),
+    ], market="A_SHARE", secid="1.601318", user_id=None,
+        source_type="ANNUAL_REPORT", fiscal_period="2025-12-31")
+
+    result = retriever.search_with_meta("营业收入与毛利率", "A_SHARE", "1.601318", top_k=5)
+    assert result["retrieval"]["channels"]["sparse"] >= 2
+    assert any("sparse" in item["channels"] for item in result["items"])

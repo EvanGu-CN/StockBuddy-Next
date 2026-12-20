@@ -675,6 +675,32 @@ export interface SearchProfile {
   updatedAt: string | null
 }
 
+export interface ConnectivityTestResult {
+  ok: boolean
+  latencyMs: number
+  message: string
+  hits: number | null
+  model: string | null
+}
+
+export interface EvalCase {
+  id: number
+  market: Market
+  secid: string
+  stockName: string
+  category: string
+  structureStatus: string
+  latencyMs: number | null
+  promptTokens: number | null
+  completionTokens: number | null
+  repairAttempts: number
+  degraded: boolean
+  weightedValue: number | null
+  citationCount: number
+  citationCoverage: number | null
+  createdAt: string | null
+}
+
 export interface EvalRun {
   id: number
   engineVersion: string

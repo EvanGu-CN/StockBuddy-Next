@@ -117,6 +117,15 @@ body {
   @apply min-h-[36px] w-full rounded-control border border-line bg-ink px-3 py-1.5 text-sm text-fg outline-none transition focus:border-ai focus:ring-2 focus:ring-ai/20;
 }
 
+input.input:-webkit-autofill,
+input.input:-webkit-autofill:hover,
+input.input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px rgb(var(--sb-ink)) inset !important;
+  -webkit-text-fill-color: rgb(var(--sb-text)) !important;
+  caret-color: rgb(var(--sb-text));
+  transition: background-color 5000s ease-in-out 0s;
+}
+
 .btn {
   @apply inline-flex min-h-[36px] items-center justify-center gap-2 rounded-control px-3.5 py-1.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-45;
 }

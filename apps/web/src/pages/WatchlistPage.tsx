@@ -319,7 +319,7 @@ function emptyForm(): FormState {
   return {
     name: '',
     market: 'A_SHARE',
-    secid: '600519',
+    secid: '',
     groupName: '核心持仓',
     buyLevelsCount: 4,
     sellLevelsCount: 3,
@@ -355,6 +355,77 @@ function toForm(stock: Stock): FormState {
     sellPrice4: stock.sellPrice4 === null ? '' : String(stock.sellPrice4),
     sellPrice5: stock.sellPrice5 === null ? '' : String(stock.sellPrice5),
   }
+}
+
+function parseHistorySnap(raw: unknown): {
+  buyCount: number | null
+  sellCount: number | null
+  buy: (number | null)[]
+  sell: (number | null)[]
+} | null {
+  if (typeof raw !== 'object' || raw === null) {
+    return null
+  }
+  const obj = raw as Record<string, unknown>
+  const toNumArray = (list: unknown): (number | null)[] => {
+    if (!Array.isArray(list)) {
+      return [null, null, null, null, null]
+    }
+    return [0, 1, 2, 3, 4].map((i) => {
+      const val = list[i]
+      if (val === null || val === undefined || val === '') {
+        return null
+      }
+      const n = Number(val)
+      return Number.isFinite(n) ? n : null
+    })
+  }
+  return {
+    buyCount: typeof obj.buyLevelsCount === 'number' ? obj.buyLevelsCount : null,
+    sellCount: typeof obj.sellLevelsCount === 'number' ? obj.sellLevelsCount : null,
+    buy: toNumArray(obj.buy),
+    sell: toNumArray(obj.sell),
+  }
+}
+
+function summarizeHistorySnapshot(snapshot: Record<string, unknown>): string[] {
+  const before = parseHistorySnap(snapshot.before)
+  const after = parseHistorySnap(snapshot.after)
+  if (after === null) {
+    return []
+  }
+  const fmt = (value: number | null) => (value === null ? EMPTY : formatNumber(value))
+  if (before === null || (before.buyCount === 0 && before.sellCount === 0)) {
+    const filledBuy = after.buy
+      .slice(0, after.buyCount ?? 5)
+      .map((val, i) => (val === null ? null : `B${i + 1}:${fmt(val)}`))
+      .filter((x): x is string => x !== null)
+    const filledSell = after.sell
+      .slice(0, after.sellCount ?? 5)
+      .map((val, i) => (val === null ? null : `S${i + 1}:${fmt(val)}`))
+      .filter((x): x is string => x !== null)
+    return [
+      `初始创建（买${after.buyCount ?? EMPTY}/卖${after.sellCount ?? EMPTY}）`,
+      ...[...filledBuy, ...filledSell].slice(0, 6),
+    ]
+  }
+  const chips: string[] = []
+  if (before.buyCount !== after.buyCount || before.sellCount !== after.sellCount) {
+    chips.push(
+      `启用档数 买${before.buyCount ?? EMPTY}/卖${before.sellCount ?? EMPTY} → 买${after.buyCount ?? EMPTY}/卖${after.sellCount ?? EMPTY}`,
+    )
+  }
+  for (let i = 0; i < 5; i++) {
+    if (before.buy[i] !== after.buy[i]) {
+      chips.push(`B${i + 1}: ${fmt(before.buy[i])} → ${fmt(after.buy[i])}`)
+    }
+  }
+  for (let i = 0; i < 5; i++) {
+    if (before.sell[i] !== after.sell[i]) {
+      chips.push(`S${i + 1}: ${fmt(before.sell[i])} → ${fmt(after.sell[i])}`)
+    }
+  }
+  return chips.length === 0 ? ['无价位差异'] : chips
 }
 
 function parsePrice(value: string): number | null {
@@ -1012,6 +1083,7 @@ export default function WatchlistPage() {
   }
 
   const updatePrice = (key: keyof FormState, value: string) => {
+    setError(null)
     setForm((current) => ({ ...current, [key]: value }))
   }
 
@@ -1376,20 +1448,20 @@ export default function WatchlistPage() {
       )}
 
       <section className="card hidden overflow-x-auto p-0 lg:block">
-        <table className="w-full min-w-[1040px] text-center text-sm">
+        <table className="w-full min-w-[980px] text-center text-sm">
           <thead className="border-b border-line bg-surface text-xs text-fg-muted">
             <tr>
-              <th className="w-11 px-3 py-3 text-center">
+              <th className="w-10 px-2 py-3 text-center">
                 <input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label="全选" />
               </th>
-              <th className="px-3 py-3 text-center">标的</th>
-              {visibleColumns.has('groups') && <th className="px-3 py-3 text-center">{COLUMN_LABELS.groups}</th>}
-              {visibleColumns.has('quote') && <th className="px-3 py-3 text-center">{COLUMN_LABELS.quote}</th>}
-              {visibleColumns.has('decision') && <th className="px-3 py-3 text-center">{COLUMN_LABELS.decision}</th>}
-              {visibleColumns.has('ruler') && <th className="px-3 py-3 text-center">{COLUMN_LABELS.ruler}</th>}
-              {visibleColumns.has('space') && <th className="px-3 py-3 text-center">{COLUMN_LABELS.space}</th>}
-              {visibleColumns.has('valuation') && <th className="px-3 py-3 text-center">{COLUMN_LABELS.valuation}</th>}
-              <th className="px-3 py-3 text-center whitespace-nowrap">操作</th>
+              <th className="px-2.5 py-3 text-center">标的</th>
+              {visibleColumns.has('groups') && <th className="px-2.5 py-3 text-center">{COLUMN_LABELS.groups}</th>}
+              {visibleColumns.has('quote') && <th className="px-2.5 py-3 text-center">{COLUMN_LABELS.quote}</th>}
+              {visibleColumns.has('decision') && <th className="px-2.5 py-3 text-center">{COLUMN_LABELS.decision}</th>}
+              {visibleColumns.has('ruler') && <th className="px-2.5 py-3 text-center">{COLUMN_LABELS.ruler}</th>}
+              {visibleColumns.has('space') && <th className="px-2.5 py-3 text-center">{COLUMN_LABELS.space}</th>}
+              {visibleColumns.has('valuation') && <th className="px-2.5 py-3 text-center">{COLUMN_LABELS.valuation}</th>}
+              <th className="sticky right-0 z-10 border-l border-line/60 bg-surface px-2.5 py-3 text-center whitespace-nowrap">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -1586,7 +1658,7 @@ export default function WatchlistPage() {
                     )}
                   </td>
                   )}
-                  <td className="px-3 py-3 text-center align-middle whitespace-nowrap">
+                  <td className="sticky right-0 z-10 border-l border-line/60 bg-panel px-2.5 py-3 text-center align-middle whitespace-nowrap">
                     <div className="inline-flex items-center justify-center gap-1.5">
                       <button
                         type="button"
@@ -2314,7 +2386,7 @@ export default function WatchlistPage() {
                   />
                 ))}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">启用 {enabledBuy.length} 档；未启用档位仅休眠。</div>
+              <div className="mt-1 text-[11px] text-slate-500">可先留空后续再补，启用 {enabledBuy.length} 档；未启用档位仅休眠。</div>
             </div>
             <div>
               <div className="label text-red-300">卖出价（越小越靠前）</div>
@@ -2330,7 +2402,7 @@ export default function WatchlistPage() {
                   />
                 ))}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">启用 {enabledSell.length} 档；必须满足 buy1 &lt; sell1。</div>
+              <div className="mt-1 text-[11px] text-slate-500">可先留空后续再补，启用 {enabledSell.length} 档；若同时填写须满足 buy1 &lt; sell1。</div>
             </div>
           </div>
           {error !== null && <div className="text-xs text-red-300">{error}</div>}
@@ -2349,10 +2421,12 @@ export default function WatchlistPage() {
         onClose={() => setHistoryFor(null)}
       >
         <div className="space-y-3">
-          {(historyQuery.data ?? []).map((entry) => (
-            <div key={entry.id} className="flex items-center justify-between rounded-xl border border-line bg-ink/50 px-3 py-2">
-              <div>
-                <div className="text-sm text-white">
+          {(historyQuery.data ?? []).map((entry) => {
+            const diffChips = summarizeHistorySnapshot(entry.snapshot)
+            return (
+            <div key={entry.id} className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-line bg-surface/60 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-fg">
                   {entry.changeSource === 'RESTORE'
                     ? '历史还原'
                     : entry.changeSource === 'AI_APPLY_RESULTS'
@@ -2360,17 +2434,30 @@ export default function WatchlistPage() {
                       : '手动修改'}{' '}
                   · #{entry.id}
                 </div>
-                <div className="text-[11px] text-slate-500">{formatDateTime(entry.createdAt)}</div>
+                <div className="num text-[11px] text-fg-muted">{formatDateTime(entry.createdAt)}</div>
+                {diffChips.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {diffChips.map((chip, idx) => (
+                      <span
+                        key={`${entry.id}-diff-${idx}`}
+                        className="num rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-fg"
+                      >
+                        {chip}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <button
-                className="rounded-lg border border-brand/40 px-3 py-1 text-xs text-brand hover:bg-brand/10"
+                className="shrink-0 rounded-lg border border-brand/40 px-3 py-1 text-xs text-brand hover:bg-brand/10"
                 disabled={restoreMutation.isPending}
                 onClick={() => historyFor !== null && restoreMutation.mutate({ id: historyFor.id, historyId: entry.id })}
               >
                 还原此版本
               </button>
             </div>
-          ))}
+            )
+          })}
           {historyQuery.data !== undefined && historyQuery.data.length === 0 && (
             <div className="py-8 text-center text-sm text-slate-500">暂无历史版本</div>
           )}

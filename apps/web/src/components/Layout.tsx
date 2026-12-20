@@ -186,7 +186,7 @@ function HelpButton() {
   return (
     <Link
       to={`/help?page=${encodeURIComponent(location.pathname)}`}
-      className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-panel text-xs font-semibold text-fg-muted transition hover:bg-surface hover:text-fg"
+      className="hidden h-8 w-8 items-center justify-center rounded-lg border border-line bg-panel text-xs font-semibold text-fg-muted transition hover:bg-surface hover:text-fg sm:flex"
       title="本页帮助"
       aria-label="本页帮助"
     >
@@ -202,7 +202,7 @@ function ThemeToggleButton() {
     <button
       type="button"
       onClick={toggleTheme}
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-fg-muted transition hover:bg-surface hover:text-fg"
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-2 text-xs font-medium text-fg-muted transition hover:bg-surface hover:text-fg sm:px-2.5"
       title={isDark ? '切换至浅色工作台' : '切换至深色模式'}
       aria-label={isDark ? '切换至浅色工作台' : '切换至深色模式'}
     >
@@ -271,7 +271,7 @@ function TaskPillPopover() {
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-fg transition hover:bg-surface"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-2 text-xs font-medium text-fg transition hover:bg-surface sm:px-2.5"
         aria-expanded={open}
         aria-label="后台任务进度"
       >
@@ -292,7 +292,7 @@ function TaskPillPopover() {
       </button>
 
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-80 rounded-xl border border-line bg-panel p-3 shadow-pop">
+        <div className="absolute right-0 z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-3 shadow-pop sm:w-96">
           <div className="mb-2 flex items-center justify-between border-b border-line pb-2">
             <span className="text-sm font-bold text-fg">
               {activeTasks.length > 0 ? `进行中任务 (${activeTasks.length})` : '最近任务'}
@@ -321,7 +321,9 @@ function TaskPillPopover() {
                   className="block rounded-lg border border-line bg-surface p-2.5 text-xs transition hover:border-ai/40"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-fg">{taskTypeLabel(task.type)}</span>
+                    <span className="truncate font-semibold text-fg">
+                      {taskTypeLabel(task.type)} · <span className="num text-[11px] font-normal text-fg-muted">{task.id.slice(0, 8)}</span>
+                    </span>
                     <span className="shrink-0 rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
                       {taskStatusLabel(task.status)}
                     </span>
@@ -329,8 +331,9 @@ function TaskPillPopover() {
                   <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
                     <div className="h-full rounded-full bg-info" style={{ width: `${pct}%` }} />
                   </div>
-                  <div className="mt-1 truncate text-xs text-fg-muted">
-                    {task.progressText ?? formatDateTime(task.createdAt)}
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-muted">
+                    <span className="truncate">{task.progressText ?? '已记录'}</span>
+                    <span className="num shrink-0">{formatDateTime(task.createdAt)}</span>
                   </div>
                 </Link>
               )
@@ -404,7 +407,7 @@ function AlertBell() {
     <div className="relative" ref={panelRef}>
       <button
         type="button"
-        className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-fg transition hover:bg-surface"
+        className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-2 text-xs font-medium text-fg transition hover:bg-surface sm:px-2.5"
         onClick={() => setOpen((value) => !value)}
         aria-label="提醒"
       >
@@ -419,7 +422,7 @@ function AlertBell() {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-80 rounded-xl border border-line bg-panel p-3 shadow-pop">
+        <div className="absolute right-0 z-40 mt-2 w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-3 shadow-pop">
           <div className="mb-2 flex items-center justify-between border-b border-line pb-2">
             <div className="text-sm font-bold text-fg">提醒</div>
             <button
@@ -445,14 +448,14 @@ function AlertBell() {
                 }`}
                 onClick={() => void openAlert(alert.id, alert.stockId)}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-fg">{alert.title}</span>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="line-clamp-2 break-words text-xs font-semibold text-fg">{alert.title}</span>
                   <span className="shrink-0 rounded border border-line bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
                     {categoryLabel[alert.category] ?? alert.category}
                   </span>
                 </div>
                 {alert.summary !== null && (
-                  <div className="mt-0.5 truncate text-xs text-fg-muted">{alert.summary}</div>
+                  <div className="mt-0.5 line-clamp-2 break-words text-xs text-fg-muted">{alert.summary}</div>
                 )}
                 <div className="mt-0.5 text-xs text-fg-muted">{formatDateTime(alert.createdAt)}</div>
               </button>
@@ -543,7 +546,7 @@ export default function Layout() {
 
   return (
     <CompanyDrawerProvider>
-      <div className="flex min-h-screen w-full bg-ink text-fg">
+      <div className="flex min-h-screen w-full overflow-x-clip bg-ink text-fg">
         {/* 桌面端分组可折叠侧栏 */}
         <aside
           className={`sticky top-0 hidden h-screen shrink-0 flex-col justify-between overflow-y-auto border-r border-line bg-side px-3 py-4 transition-[width] duration-150 lg:flex ${
@@ -661,9 +664,9 @@ export default function Layout() {
 
         {/* 右侧主体 */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 border-b border-line bg-ink/95 px-4 py-2.5 backdrop-blur lg:px-8">
-            <div className="mx-auto flex w-full max-w-[1360px] items-center justify-between gap-3">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <header className="sticky top-0 z-30 border-b border-line bg-ink/95 px-3 py-2.5 backdrop-blur sm:px-4 lg:px-8">
+            <div className="mx-auto flex w-full max-w-[1360px] items-center justify-between gap-2 sm:gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
                 <Link
                   to="/"
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-fg lg:hidden"
@@ -673,14 +676,15 @@ export default function Layout() {
                 <button
                   type="button"
                   onClick={() => setCmdkOpen(true)}
-                  className="flex min-h-[36px] w-full max-w-[320px] items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 text-xs text-fg-muted transition hover:border-ai/40 hover:text-fg"
+                  className="flex min-h-[36px] min-w-0 w-full max-w-[320px] items-center justify-between gap-2 overflow-hidden rounded-lg border border-line bg-surface px-2.5 text-xs text-fg-muted transition hover:border-ai/40 hover:text-fg sm:gap-3 sm:px-3"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0">
                       <circle cx="11" cy="11" r="8" />
                       <path d="m21 21-4.3-4.3" />
                     </svg>
-                    <span className="truncate">搜索股票、成果或功能…</span>
+                    <span className="truncate sm:hidden">搜索…</span>
+                    <span className="hidden truncate sm:inline">搜索股票、成果或功能…</span>
                   </span>
                   <kbd className="num hidden shrink-0 rounded border border-line bg-panel px-1.5 py-0.5 text-xs sm:inline">
                     Ctrl K
@@ -688,7 +692,7 @@ export default function Layout() {
                 </button>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 <BillingStatusPill />
                 <TaskPillPopover />
                 <AlertBell />
@@ -699,7 +703,7 @@ export default function Layout() {
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-10">
+          <main className="mx-auto w-full max-w-[1360px] min-w-0 flex-1 overflow-x-clip px-4 pb-24 pt-5 lg:px-8 lg:pb-10">
             {/* 页面级错误边界：单页渲染异常或 chunk 加载失败只影响本页，导航仍然可用；
                 以 pathname 作 key，切到别的栏目即自动恢复。 */}
             <ErrorBoundary key={location.pathname} scope="page">
@@ -793,6 +797,7 @@ export default function Layout() {
                   <NavLink
                     key={item.to}
                     to={item.to}
+                    end={item.to === '/research'}
                     onClick={() => setMoreOpen(false)}
                     className={({ isActive }) =>
                       `flex items-center justify-between rounded-xl px-3 py-2.5 ${
