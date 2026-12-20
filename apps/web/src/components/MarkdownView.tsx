@@ -1,33 +1,107 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useMemo, type ReactNode } from 'react'
+import {
+  CITATION_BRACKET_SCAN_RE,
+  CITATION_UID_LIKE_RE,
+  shortCitationUid,
+  sourceTypeLabel,
+} from '../lib/reportReading'
+
+export interface CitationMetaHint {
+  title?: string | null
+  sourceType?: string | null
+  asOf?: string | null
+}
 
 export interface MarkdownViewProps {
   content: string
   onCitationClick?: (chunkUid: string) => void
+  citationIndexMap?: ReadonlyMap<string, number>
+  citationMetaMap?: ReadonlyMap<string, CitationMetaHint>
+  hideCitations?: boolean
   className?: string
 }
 
-const CITATION_OR_INLINE_RE = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g
+const CITATION_OR_INLINE_RE =
+  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[\/?UNTRUSTED_WEB_DATA\]|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g
 
-function formatCitationLabel(uid: string): string {
-  const longHex = uid.match(/^([0-9a-f]{8})[0-9a-f]{48,}(-.+)$/i)
-  return longHex !== null ? `${longHex[1]}…${longHex[2]}` : uid
+function isEvidenceCitation(
+  uid: string,
+  citationIndexMap?: ReadonlyMap<string, number>,
+): boolean {
+  return (citationIndexMap?.has(uid) ?? false) || CITATION_UID_LIKE_RE.test(uid)
+}
+
+function buildLocalIndexMap(content: string): Map<string, number> {
+  const map = new Map<string, number>()
+  for (const match of content.matchAll(CITATION_BRACKET_SCAN_RE)) {
+    const uid = match[1]
+    if (uid === 'UNTRUSTED_WEB_DATA') {
+      continue
+    }
+    if (CITATION_UID_LIKE_RE.test(uid) && !map.has(uid)) {
+      map.set(uid, map.size + 1)
+    }
+  }
+  return map
+}
+
+function buildTooltip(
+  uid: string,
+  index: number | undefined,
+  meta?: CitationMetaHint,
+): string {
+  const prefix = index !== undefined ? `[${index}] ` : ''
+  const label = sourceTypeLabel(meta?.sourceType, uid)
+  const parts = [label]
+  if (meta?.asOf) parts.push(meta.asOf)
+  if (meta?.title) parts.push(meta.title)
+  return `${prefix}${parts.join(' · ')}（${shortCitationUid(uid)}）`
 }
 
 function renderInline(
   text: string,
   onCitationClick?: (chunkUid: string) => void,
+  citationIndexMap?: ReadonlyMap<string, number>,
+  citationMetaMap?: ReadonlyMap<string, CitationMetaHint>,
+  hideCitations?: boolean,
 ): ReactNode[] {
+  const cleaned = hideCitations
+    ? text
+        .replace(/\[\/UNTRUSTED_WEB_DATA\]/g, '')
+        .replace(/\s+\[(?=[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g, (m, offset: number) => {
+          const rest = text.slice(offset + m.length - 1)
+          const match = /^\[([A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/.exec(rest)
+          if (match && isEvidenceCitation(match[1], citationIndexMap)) {
+            return ' ['
+          }
+          return m
+        })
+    : text
+
   const parts: ReactNode[] = []
   let lastIndex = 0
   let key = 0
 
-  for (const match of text.matchAll(CITATION_OR_INLINE_RE)) {
+  for (const match of cleaned.matchAll(CITATION_OR_INLINE_RE)) {
     const idx = match.index ?? 0
     if (idx > lastIndex) {
-      parts.push(<Fragment key={`t-${key++}`}>{text.slice(lastIndex, idx)}</Fragment>)
+      let chunk = cleaned.slice(lastIndex, idx)
+      if (hideCitations && match[0].startsWith('[') && !match[0].includes('](')) {
+        const maybeUid = match[0].slice(1, -1)
+        if (maybeUid !== 'UNTRUSTED_WEB_DATA' && isEvidenceCitation(maybeUid, citationIndexMap)) {
+          chunk = chunk.replace(/[ \t]+$/, '')
+        }
+      }
+      if (chunk !== '') {
+        parts.push(<Fragment key={`t-${key++}`}>{chunk}</Fragment>)
+      }
     }
     const token = match[0]
-    if (token.startsWith('**') && token.endsWith('**')) {
+    if (token === '[/UNTRUSTED_WEB_DATA]') {
+      // 安全边界结束标记，不干扰阅读
+    } else if (token === '[UNTRUSTED_WEB_DATA]') {
+      parts.push(<Fragment key={`uw-${key++}`}>外部网页</Fragment>)
+    } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
         <strong key={`b-${key++}`} className="font-semibold text-fg">
           {token.slice(2, -2)}
@@ -63,36 +137,45 @@ function renderInline(
       }
     } else if (token.startsWith('[') && token.endsWith(']')) {
       const uid = token.slice(1, -1)
-      const label = formatCitationLabel(uid)
-      if (onCitationClick !== undefined) {
-        parts.push(
-          <button
-            key={`cite-${key++}`}
-            type="button"
-            onClick={() => onCitationClick(uid)}
-            className="mx-0.5 inline-flex items-center whitespace-nowrap rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-xs text-ai transition hover:brightness-95"
-            title={`查看引用 [${uid}]`}
-          >
-            [{label}]
-          </button>,
-        )
-      } else {
-        parts.push(
-          <span
-            key={`cite-${key++}`}
-            className="mx-0.5 inline-flex items-center whitespace-nowrap rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-xs text-ai"
-            title={`引用 [${uid}]`}
-          >
-            [{label}]
-          </span>,
-        )
+      if (!isEvidenceCitation(uid, citationIndexMap)) {
+        parts.push(<Fragment key={`br-${key++}`}>{token}</Fragment>)
+      } else if (!hideCitations) {
+        const index = citationIndexMap?.get(uid)
+        const displayText = index !== undefined ? String(index) : shortCitationUid(uid)
+        const tooltip = buildTooltip(uid, index, citationMetaMap?.get(uid))
+        if (onCitationClick !== undefined) {
+          parts.push(
+            <sup key={`cite-${key++}`} className="ml-0.5 align-super">
+              <button
+                type="button"
+                onClick={() => onCitationClick(uid)}
+                className="inline-flex h-4 min-w-[16px] -translate-y-0.5 items-center justify-center rounded-full bg-ai/10 px-1 font-mono text-[10px] font-semibold leading-none text-ai transition hover:bg-ai hover:text-white"
+                title={tooltip}
+                aria-label={`查看引用 ${tooltip}`}
+              >
+                {displayText}
+              </button>
+            </sup>,
+          )
+        } else {
+          parts.push(
+            <sup key={`cite-${key++}`} className="ml-0.5 align-super">
+              <span
+                className="inline-flex h-4 min-w-[16px] -translate-y-0.5 items-center justify-center rounded-full bg-ai/10 px-1 font-mono text-[10px] font-semibold leading-none text-ai"
+                title={tooltip}
+              >
+                {displayText}
+              </span>
+            </sup>,
+          )
+        }
       }
     }
     lastIndex = idx + token.length
   }
 
-  if (lastIndex < text.length) {
-    parts.push(<Fragment key={`tail-${key++}`}>{text.slice(lastIndex)}</Fragment>)
+  if (lastIndex < cleaned.length) {
+    parts.push(<Fragment key={`tail-${key++}`}>{cleaned.slice(lastIndex)}</Fragment>)
   }
   return parts
 }
@@ -114,8 +197,18 @@ function splitTableRow(line: string): string[] {
 export default function MarkdownView({
   content,
   onCitationClick,
+  citationIndexMap,
+  citationMetaMap,
+  hideCitations = false,
   className = '',
 }: MarkdownViewProps) {
+  const effectiveIndexMap = useMemo(
+    () => citationIndexMap ?? buildLocalIndexMap(content),
+    [citationIndexMap, content],
+  )
+  const inline = (text: string) =>
+    renderInline(text, onCitationClick, effectiveIndexMap, citationMetaMap, hideCitations)
+
   const lines = content.replace(/\r\n/g, '\n').split('\n')
   const blocks: ReactNode[] = []
   let i = 0
@@ -172,7 +265,7 @@ export default function MarkdownView({
             : 'text-sm font-bold text-fg'
       blocks.push(
         <div key={`h-${key++}`} className={sizeClass}>
-          {renderInline(text, onCitationClick)}
+          {inline(text)}
         </div>,
       )
       i += 1
@@ -195,7 +288,7 @@ export default function MarkdownView({
               <tr>
                 {headers.map((header, idx) => (
                   <th key={idx} className="px-3 py-2 font-semibold">
-                    {renderInline(header, onCitationClick)}
+                    {inline(header)}
                   </th>
                 ))}
               </tr>
@@ -205,7 +298,7 @@ export default function MarkdownView({
                 <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
                     <td key={cIdx} className="px-3 py-2 text-fg">
-                      {renderInline(row[cIdx] ?? '', onCitationClick)}
+                      {inline(row[cIdx] ?? '')}
                     </td>
                   ))}
                 </tr>
@@ -231,7 +324,7 @@ export default function MarkdownView({
         >
           {quoteLines.map((qLine, qIdx) => (
             <p key={qIdx} className={qIdx > 0 ? 'mt-1' : ''}>
-              {renderInline(qLine, onCitationClick)}
+              {inline(qLine)}
             </p>
           ))}
         </blockquote>,
@@ -249,7 +342,7 @@ export default function MarkdownView({
       blocks.push(
         <ul key={`ul-${key++}`} className="list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-fg">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, onCitationClick)}</li>
+            <li key={idx}>{inline(item)}</li>
           ))}
         </ul>,
       )
@@ -266,7 +359,7 @@ export default function MarkdownView({
       blocks.push(
         <ol key={`ol-${key++}`} className="list-decimal space-y-1.5 pl-5 text-sm leading-relaxed text-fg">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item, onCitationClick)}</li>
+            <li key={idx}>{inline(item)}</li>
           ))}
         </ol>,
       )
@@ -294,7 +387,7 @@ export default function MarkdownView({
     }
     blocks.push(
       <p key={`p-${key++}`} className="text-sm leading-relaxed text-fg">
-        {renderInline(paraLines.join(' '), onCitationClick)}
+        {inline(paraLines.join(' '))}
       </p>,
     )
   }

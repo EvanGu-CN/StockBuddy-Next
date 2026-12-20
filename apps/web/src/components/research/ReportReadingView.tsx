@@ -1,11 +1,18 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ReportSection } from '../../api/types'
 import { EMPTY } from '../../lib/format'
-import { parseCitations, splitReportSections, type ReportCitation } from '../../lib/reportReading'
+import {
+  buildCitationRegistry,
+  parseCitations,
+  shortCitationUid,
+  sourceTypeLabel,
+  splitReportSections,
+} from '../../lib/reportReading'
 import MarkdownView from '../MarkdownView'
 
 /**
- * 研究阅读视图：正文按「观察 → 指标 → 趋势 → 来源」重排，使用结构化 Markdown 渲染并支持点击 [chunk_uid] 引用。
+ * 研究阅读视图：保留原始章节结构，将正文引用折叠为紧凑上标数字，
+ * 支持一键切换纯净阅读、就地查看当前引用溯源卡片与底部编号来源列表。
  */
 export default function ReportReadingView({
   markdown,
@@ -17,21 +24,89 @@ export default function ReportReadingView({
   citationsLabel?: string
 }) {
   const [openCitation, setOpenCitation] = useState<string | null>(null)
-  const sections: ReportSection[] = splitReportSections(markdown)
-  const citations: ReportCitation[] = parseCitations(citationsJson)
+  const [hideCitations, setHideCitations] = useState(false)
+
+  const sections: ReportSection[] = useMemo(() => splitReportSections(markdown), [markdown])
+  const rawCitations = useMemo(() => parseCitations(citationsJson), [citationsJson])
+  const { indexMap, metaMap, orderedCitations } = useMemo(
+    () => buildCitationRegistry(markdown, rawCitations),
+    [markdown, rawCitations],
+  )
+  const activeCitation = openCitation !== null ? (metaMap.get(openCitation) ?? null) : null
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-        <span className="pill bg-surface text-fg-muted">结构化阅读</span>
-        <span>保留原始章节与可点击引用溯源（不改写原文内容）</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="pill bg-surface text-fg-muted">结构化阅读</span>
+          <span>保留原始章节；正文引用已折叠为数字角标，点击即可溯源</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setHideCitations((prev) => !prev)
+            setOpenCitation(null)
+          }}
+          className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-fg transition hover:border-ai-border hover:text-ai"
+        >
+          {hideCitations ? '显示角标 [1]' : '隐藏角标'}
+        </button>
       </div>
 
+      {activeCitation !== null && (
+        <div className="sticky top-2 z-20 rounded-xl border border-ai-border bg-panel p-3.5 shadow-md">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-ai px-1.5 font-mono text-[11px] font-semibold text-white">
+                {activeCitation.index}
+              </span>
+              <span className="pill bg-ai-bg text-ai">
+                {sourceTypeLabel(activeCitation.sourceType, activeCitation.chunkUid)}
+              </span>
+              <span className="font-semibold text-fg">
+                {activeCitation.title || activeCitation.sectionPath || shortCitationUid(activeCitation.chunkUid)}
+              </span>
+              {activeCitation.asOf && (
+                <span className="num text-fg-muted">{activeCitation.asOf}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpenCitation(null)}
+              className="shrink-0 rounded-md border border-line px-2 py-0.5 text-[11px] text-fg-muted hover:text-fg"
+            >
+              关闭
+            </button>
+          </div>
+          {activeCitation.snippet && (
+            <div className="mt-2 rounded-lg bg-surface px-3 py-2 text-xs leading-relaxed text-fg">
+              {activeCitation.snippet}
+            </div>
+          )}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
+            <span className="font-mono break-all">证据 ID：{activeCitation.chunkUid}</span>
+            {activeCitation.url && /^https?:\/\//i.test(activeCitation.url) && (
+              <a
+                href={activeCitation.url}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-ai underline"
+              >
+                打开原始来源链接 →
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
       {sections.map((section) => (
-        <section key={section.key} className="rounded-xl border border-line bg-surface p-4 space-y-2">
+        <section key={section.key} className="space-y-2 rounded-xl border border-line bg-surface p-4">
           <div className="text-xs font-bold uppercase tracking-wider text-ai">{section.title}</div>
           <MarkdownView
             content={section.body}
+            citationIndexMap={indexMap}
+            citationMetaMap={metaMap}
+            hideCitations={hideCitations}
             onCitationClick={(uid) =>
               setOpenCitation((current) => (current === uid ? null : uid))
             }
@@ -41,16 +116,19 @@ export default function ReportReadingView({
 
       <section className="rounded-xl border border-line bg-surface p-4">
         <div className="text-xs font-bold text-fg">
-          {citationsLabel}（{citations.length} 条，点击展开元数据）
+          {citationsLabel}（{orderedCitations.length} 条，编号与正文角标一一对应）
         </div>
-        {citations.length === 0 ? (
+        {orderedCitations.length === 0 ? (
           <div className="mt-2 text-xs text-fg-muted">
             该版本没有引用记录：可能由手工导入，或生成时未检索到可引用证据。
           </div>
         ) : (
           <div className="mt-2.5 space-y-1.5">
-            {citations.map((citation) => {
+            {orderedCitations.map((citation) => {
               const isOpen = openCitation === citation.chunkUid
+              const typeLabel = sourceTypeLabel(citation.sourceType, citation.chunkUid)
+              const displayTitle =
+                citation.title || citation.sectionPath || shortCitationUid(citation.chunkUid)
               return (
                 <div
                   key={citation.chunkUid}
@@ -64,22 +142,29 @@ export default function ReportReadingView({
                     onClick={() => setOpenCitation(isOpen ? null : citation.chunkUid)}
                     aria-expanded={isOpen}
                   >
-                    <span className="font-mono font-semibold text-ai">[{citation.chunkUid}]</span>
-                    <span className="text-fg-muted">
-                      第 {citation.pageNo ?? EMPTY} 页
-                      {citation.sectionPath !== null ? ` · ${citation.sectionPath}` : ''}{' '}
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-ai/10 px-1.5 font-mono text-[10px] font-semibold text-ai">
+                        {citation.index}
+                      </span>
+                      <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium text-fg-muted">
+                        {typeLabel}
+                      </span>
+                      <span className="truncate font-medium text-fg">{displayTitle}</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] text-fg-muted">
+                      {citation.asOf ?? (citation.pageNo !== null ? `第 ${citation.pageNo} 页` : EMPTY)} ·{' '}
                       {isOpen ? '收起' : '展开'}
                     </span>
                   </button>
                   {isOpen && (
                     <div className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-xs text-fg-muted">
-                      <div>证据块：<span className="font-mono text-fg">{citation.chunkUid}</span></div>
+                      <div>证据块：<span className="font-mono text-fg break-all">{citation.chunkUid}</span></div>
                       {citation.title && <div>标题：<span className="text-fg">{citation.title}</span></div>}
                       {citation.asOf && <div>报告/时点：<span className="num text-fg">{citation.asOf}</span></div>}
                       <div>页码：{citation.pageNo ?? '原文档未记录页码'}</div>
                       <div>章节：{citation.sectionPath ?? '原文档未记录章节'}</div>
                       {citation.snippet && (
-                        <div className="rounded bg-surface px-2.5 py-2 text-fg leading-relaxed">
+                        <div className="rounded bg-surface px-2.5 py-2 leading-relaxed text-fg">
                           {citation.snippet}
                         </div>
                       )}

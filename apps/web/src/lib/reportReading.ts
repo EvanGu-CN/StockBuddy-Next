@@ -71,6 +71,96 @@ export interface ReportCitation {
   snippet?: string | null
 }
 
+export interface IndexedReportCitation extends ReportCitation {
+  index: number
+}
+
+export const CITATION_UID_LIKE_RE =
+  /^(?:(?:fund|web|quote|valhist|ann|div|rag|fetched):[A-Za-z0-9_.:-]+|c-[A-Za-z0-9_.:-]+|demo-[A-Za-z0-9_.:-]+|[a-f0-9]{12,}(?:-p\d+-[ct]\d+)?|\S+-p\d+-[ct]\d+)$/i
+
+export const CITATION_BRACKET_SCAN_RE = /\[([A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/g
+
+export function sourceTypeLabel(sourceType?: string | null, chunkUid?: string): string {
+  const type = (sourceType ?? '').trim().toUpperCase()
+  if (type === 'FUNDAMENTALS') return '财报'
+  if (type === 'QUOTE') return '行情'
+  if (type === 'VALUATION_HISTORY') return '历史分位'
+  if (type === 'DIVIDEND') return '分红'
+  if (type === 'ANNOUNCEMENT') return '公告'
+  if (type === 'EXTERNAL_WEB') return '网页'
+  if (type === 'RAG') return '资料库'
+
+  const uid = (chunkUid ?? '').trim().toLowerCase()
+  if (uid.startsWith('fund:')) return '财报'
+  if (uid.startsWith('quote:')) return '行情'
+  if (uid.startsWith('valhist:')) return '历史分位'
+  if (uid.startsWith('div:')) return '分红'
+  if (uid.startsWith('ann:')) return '公告'
+  if (uid.startsWith('web:') || uid.startsWith('fetched:')) return '网页'
+  if (uid.startsWith('rag:') || /-p\d+-[ct]\d+$/i.test(uid)) return '资料库'
+  return '来源'
+}
+
+export function shortCitationUid(uid: string): string {
+  const longHex = uid.match(/^([0-9a-f]{8})[0-9a-f]{24,}(-.+)?$/i)
+  if (longHex !== null) {
+    return `${longHex[1]}…${longHex[2] ?? ''}`
+  }
+  return uid.length > 20 ? `${uid.slice(0, 12)}…${uid.slice(-4)}` : uid
+}
+
+export function buildCitationRegistry(
+  markdown: string,
+  citations: ReportCitation[],
+): {
+  indexMap: Map<string, number>
+  metaMap: Map<string, IndexedReportCitation>
+  orderedCitations: IndexedReportCitation[]
+} {
+  const byUid = new Map<string, ReportCitation>()
+  for (const item of citations) {
+    if (!byUid.has(item.chunkUid)) {
+      byUid.set(item.chunkUid, item)
+    }
+  }
+
+  const indexMap = new Map<string, number>()
+  const metaMap = new Map<string, IndexedReportCitation>()
+  const orderedCitations: IndexedReportCitation[] = []
+
+  const register = (uid: string) => {
+    if (indexMap.has(uid)) {
+      return
+    }
+    const nextIndex = orderedCitations.length + 1
+    const base = byUid.get(uid) ?? {
+      chunkUid: uid,
+      pageNo: null,
+      sectionPath: null,
+    }
+    const indexed: IndexedReportCitation = { ...base, index: nextIndex }
+    indexMap.set(uid, nextIndex)
+    metaMap.set(uid, indexed)
+    orderedCitations.push(indexed)
+  }
+
+  for (const match of (markdown ?? '').matchAll(CITATION_BRACKET_SCAN_RE)) {
+    const uid = match[1]
+    if (uid === 'UNTRUSTED_WEB_DATA') {
+      continue
+    }
+    if (byUid.has(uid) || CITATION_UID_LIKE_RE.test(uid)) {
+      register(uid)
+    }
+  }
+
+  for (const item of citations) {
+    register(item.chunkUid)
+  }
+
+  return { indexMap, metaMap, orderedCitations }
+}
+
 /** 解析 citationsJson：只接受带 chunk_uid 的条目，字段缺失保持 null。 */
 export function parseCitations(raw: string | null | undefined): ReportCitation[] {
   if (raw === null || raw === undefined || raw.trim() === '') {
