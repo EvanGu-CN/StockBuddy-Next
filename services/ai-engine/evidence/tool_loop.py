@@ -58,15 +58,17 @@ def _parse_arguments(raw: Any) -> dict[str, Any]:
 
 class EvidenceToolLoop:
     def __init__(self, toolbox: EvidenceToolbox, max_rounds: int = 3,
-                 max_tool_calls: int = 8, token_budget: int = 6000,
-                 max_tokens_per_round: int = 500,
+                 max_tool_calls: int = 8, token_budget: int = 16000,
+                 max_tokens_per_round: int | None = 4096,
                  per_tool_timeout_seconds: float = 8.0,
                  overall_timeout_seconds: float = 25.0) -> None:
         self._toolbox = toolbox
         self._max_rounds = max(1, int(max_rounds))
         self._max_tool_calls = max(1, int(max_tool_calls))
-        self._token_budget = max(500, int(token_budget))
-        self._max_tokens_per_round = max(120, int(max_tokens_per_round))
+        raw_budget = int(token_budget)
+        self._token_budget = 0 if raw_budget <= 0 else max(500, raw_budget)
+        self._max_tokens_per_round = (None if max_tokens_per_round is None or int(max_tokens_per_round) <= 0
+                                      else max(120, int(max_tokens_per_round)))
         self._per_tool_timeout = max(1.0, float(per_tool_timeout_seconds))
         self._overall_timeout = max(2.0, float(overall_timeout_seconds))
 
@@ -105,7 +107,7 @@ class EvidenceToolLoop:
         stopped = "max_rounds"
 
         for round_no in range(1, self._max_rounds + 1):
-            if prompt_tokens + completion_tokens >= self._token_budget:
+            if self._token_budget > 0 and prompt_tokens + completion_tokens >= self._token_budget:
                 stopped = "token_budget"
                 break
             if int(time.time() * 1000) >= deadline_ms:

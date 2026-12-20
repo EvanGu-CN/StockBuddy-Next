@@ -97,3 +97,21 @@ async def test_fetch_keeps_a_share_and_hk_entities_independent():
     assert a_share["price"] == Decimal("1700.00")
     assert hk["market"] == "HK_STOCK" and hk["currency"] == "HKD"
     assert hk["price"] == Decimal("400.00")
+
+
+def test_parse_quote_line_extracts_dividend_yield_for_a_and_hk():
+    a_fields = [""] * 70
+    a_fields[1] = "中国平安"
+    a_fields[3] = "53.69"
+    a_fields[64] = "5.08"
+    a_parsed = parse_quote_line('v_sh601318="' + "~".join(a_fields) + '";')
+    assert a_parsed is not None
+    assert a_parsed["dividend_yield"] == Decimal("5.08")
+
+    hk_fields = [""] * 60
+    hk_fields[1] = "中国平安"
+    hk_fields[3] = "50.00"
+    hk_fields[47] = "6.34"
+    hk_parsed = parse_quote_line('v_hk02318="' + "~".join(hk_fields) + '";')
+    assert hk_parsed is not None
+    assert hk_parsed["dividend_yield"] == Decimal("6.34")

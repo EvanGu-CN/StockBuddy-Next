@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import type { Market, ResearchLibraryItem, ResearchSourceType, ValuationLibraryDetail } from '../api/types'
 import { useConfirm } from '../components/ConfirmDialog'
 import { useCompanyDrawer } from '../components/CompanyDrawer'
+import AgentTracePanel from '../components/research/AgentTracePanel'
 import ReportReadingView from '../components/research/ReportReadingView'
 import EmptyState from '../components/EmptyState'
 import ErrorState from '../components/ErrorState'
@@ -640,6 +641,8 @@ export default function ResearchLibraryPage() {
                   ))}
                 </div>
               </div>
+
+              <AgentTracePanel traceJson={detail.agentTraceJson} />
 
               <ReportReadingView
                 markdown={shownRevision?.contentMd ?? detail.contentMd}

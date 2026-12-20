@@ -108,6 +108,7 @@ export default function ResearchPage() {
       ['QUEUED', 'PENDING', 'DISPATCHED', 'RUNNING', 'CANCELLING'].includes(r.status),
     )
     if (hadActiveRunRef.current && !hasActive) {
+      void queryClient.invalidateQueries({ queryKey: ['research-run'] })
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['points'] })
       void queryClient.invalidateQueries({ queryKey: ['research-library'] })
@@ -181,6 +182,8 @@ export default function ResearchPage() {
     queryKey: ['research-run', openRunId],
     queryFn: () => api.research.detail(openRunId!),
     enabled: openRunId !== null,
+    staleTime: 0,
+    refetchOnMount: 'always',
     refetchInterval: (queryState) => {
       const data = queryState.state.data as { batch: Batch } | undefined
       if (data === undefined) {
@@ -189,6 +192,51 @@ export default function ResearchPage() {
       return ['DONE', 'CANCELLED', 'ERROR'].includes(data.batch.status) ? false : 2500
     },
   })
+
+  const notifiedTerminalRunRef = useRef<string | null>(null)
+  useEffect(() => {
+    const detail = runDetailQuery.data
+    if (!detail) {
+      return
+    }
+    const isTerminal = ['DONE', 'CANCELLED', 'ERROR'].includes(detail.batch.status)
+    if (isTerminal && notifiedTerminalRunRef.current !== detail.batch.batchId) {
+      notifiedTerminalRunRef.current = detail.batch.batchId
+      void queryClient.invalidateQueries({ queryKey: ['research-runs'] })
+      void queryClient.invalidateQueries({ queryKey: ['research-library'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
+    }
+  }, [queryClient, runDetailQuery.data])
+
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const openBatch = runDetailQuery.data?.batch
+  const openBatchRunning =
+    openRunId !== null &&
+    openBatch !== undefined &&
+    !['DONE', 'CANCELLED', 'ERROR'].includes(openBatch.status)
+  useEffect(() => {
+    if (!openBatchRunning) {
+      return
+    }
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [openBatchRunning, openRunId])
+
+  const openBatchElapsedSec = useMemo(() => {
+    if (!openBatch?.createdAt) {
+      return null
+    }
+    const raw = openBatch.createdAt.includes('T')
+      ? openBatch.createdAt
+      : openBatch.createdAt.replace(' ', 'T')
+    const createdMs = Date.parse(raw)
+    if (Number.isNaN(createdMs)) {
+      return null
+    }
+    return Math.max(0, Math.floor((nowMs - createdMs) / 1000))
+  }, [nowMs, openBatch?.createdAt])
 
   const searchMutation = useMutation({
     mutationFn: ({ target, keyword }: { target: ResearchSubject; keyword: string }) =>
@@ -681,53 +729,125 @@ export default function ResearchPage() {
             {!runDetailQuery.isError && runDetailQuery.data === undefined && (
               <div className="py-8 text-center text-xs text-fg-muted">加载中…</div>
             )}
-            {runDetailQuery.data !== undefined && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted">
-                  <StatusPill status={runDetailQuery.data.batch.status} />
-                  <span className="num">扣费 {runDetailQuery.data.batch.pointsCharged} 积分</span>
-                  <span className="num">报告 {runDetailQuery.data.reports.length} 份</span>
-                </div>
-                {runDetailQuery.data.reports.map((report) => (
-                  <div key={report.id} className="rounded-xl border border-line bg-surface p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-sm font-semibold text-fg">
-                        {report.methodType} · {report.market === 'A_SHARE' ? 'A股' : '港股'} {report.secid}
-                      </div>
-                      <div className="num flex gap-3 text-xs text-fg-muted">
-                        <span>工具步数 {report.toolStepsUsed}</span>
-                        <span>引用覆盖 {report.groundingScore ?? 0}%</span>
-                        <span className={report.numericMismatch > 0 ? 'text-warning' : ''}>
-                          数值偏差 {report.numericMismatch}
-                        </span>
-                      </div>
-                    </div>
-                    {report.questionText !== null && (
-                      <div className="mt-1 text-xs text-fg-muted">问题：{report.questionText}</div>
-                    )}
-                    <AgentTracePanel traceJson={report.agentTraceJson} />
-                    <div className="mt-3">
-                      {report.reportMarkdown && report.reportMarkdown.trim() !== '' ? (
-                        <ReportReadingView
-                          markdown={report.reportMarkdown}
-                          citationsJson={report.citationsJson}
-                        />
-                      ) : (
-                        <div
-                          className="max-w-none space-y-2 text-sm leading-relaxed text-fg"
-                          dangerouslySetInnerHTML={{ __html: report.sanitizedHtml }}
-                        />
+            {runDetailQuery.data !== undefined && (() => {
+              const detail = runDetailQuery.data
+              const firstItem = detail.batch.items[0]
+              const batchStatus = detail.batch.status
+              const isCancelling = batchStatus === 'CANCELLING'
+              const isFailed = batchStatus === 'ERROR' || firstItem?.status === 'FAILED'
+              const isCancelled = batchStatus === 'CANCELLED'
+              const isRunning = !isFailed && !isCancelled && !['DONE'].includes(batchStatus)
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <StatusPill status={batchStatus} />
+                      {firstItem?.stockName && (
+                        <span className="font-medium text-fg">{firstItem.stockName}</span>
                       )}
+                      <span className="num">
+                        扣费 {detail.batch.pointsCharged} 积分
+                        {detail.batch.aiSource === 'BYOK' ? '（自有模型免扣费）' : ''}
+                      </span>
+                      <span className="num">报告 {detail.reports.length} 份</span>
                     </div>
+                    <button
+                      type="button"
+                      className="btn-ghost min-h-[28px] px-2.5 py-1 text-xs"
+                      disabled={runDetailQuery.isFetching}
+                      onClick={() => void runDetailQuery.refetch()}
+                    >
+                      {runDetailQuery.isFetching ? '刷新中…' : '刷新'}
+                    </button>
                   </div>
-                ))}
-                {runDetailQuery.data.reports.length === 0 && (
-                  <div className="py-6 text-center text-xs text-fg-muted">
-                    研究仍在进行或已失败，稍后刷新查看。
-                  </div>
-                )}
-              </div>
-            )}
+                  {detail.reports.map((report) => (
+                    <div key={report.id} className="rounded-xl border border-line bg-surface p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg">
+                          <span>
+                            {report.methodType} · {report.market === 'A_SHARE' ? 'A股' : '港股'} {report.secid}
+                          </span>
+                          <Link
+                            to={`/research/library?reportId=${report.id}`}
+                            className="text-xs font-medium text-ai hover:underline"
+                          >
+                            在成果库全屏阅读 →
+                          </Link>
+                        </div>
+                        <div className="num flex gap-3 text-xs text-fg-muted">
+                          <span>工具步数 {report.toolStepsUsed}</span>
+                          <span>引用覆盖 {report.groundingScore ?? 0}%</span>
+                          <span className={report.numericMismatch > 0 ? 'text-warning' : ''}>
+                            数值偏差 {report.numericMismatch}
+                          </span>
+                        </div>
+                      </div>
+                      {report.questionText !== null && (
+                        <div className="mt-1 text-xs text-fg-muted">问题：{report.questionText}</div>
+                      )}
+                      <AgentTracePanel traceJson={report.agentTraceJson} />
+                      <div className="mt-3">
+                        {report.reportMarkdown && report.reportMarkdown.trim() !== '' ? (
+                          <ReportReadingView
+                            markdown={report.reportMarkdown}
+                            citationsJson={report.citationsJson}
+                          />
+                        ) : (
+                          <div
+                            className="max-w-none space-y-2 text-sm leading-relaxed text-fg"
+                            dangerouslySetInnerHTML={{ __html: report.sanitizedHtml }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {detail.reports.length === 0 && isRunning && (
+                    <div className="rounded-xl border border-ai-border bg-ai-bg/50 px-5 py-8 text-center">
+                      <div className="mx-auto mb-3 h-6 w-6 animate-spin rounded-full border-2 border-ai border-t-transparent" />
+                      <div className="text-sm font-semibold text-fg">
+                        {isCancelling ? '正在取消研究任务…' : '多 Agent 深度投研生成中…'}
+                      </div>
+                      {openBatchElapsedSec !== null && (
+                        <div className="num mt-1 text-xs font-medium text-ai">
+                          已运行 {openBatchElapsedSec} 秒
+                        </div>
+                      )}
+                      <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-fg-muted">
+                        {firstItem?.status === 'PENDING'
+                          ? '任务已提交，正在等待队列派发…'
+                          : '3 个专业 Worker 正在并行取证，完成后由仲裁主笔合成深度长报告（通常需要 45~90 秒）。每 2.5 秒自动刷新，完成后将直接展示；你也可以先关闭弹窗，稍后在「成果库」查看。'}
+                      </p>
+                    </div>
+                  )}
+                  {detail.reports.length === 0 && isFailed && (
+                    <div className="rounded-xl border border-danger/30 bg-danger/10 px-5 py-6 text-center">
+                      <div className="text-sm font-semibold text-danger">研究任务执行失败</div>
+                      {(firstItem?.errorCode || firstItem?.errorMessage) && (
+                        <p className="mt-2 text-xs text-fg">
+                          {firstItem.errorCode ? `[${firstItem.errorCode}] ` : ''}
+                          {firstItem.errorMessage || '未能生成有效报告'}
+                        </p>
+                      )}
+                      <p className="mt-2 text-xs text-fg-muted">
+                        {detail.batch.pointsCharged > 0
+                          ? '预扣积分将按幂等流水自动退回，可点击右上角「刷新」或前往任务中心核对。'
+                          : '本次为自有模型调用（免扣费），请检查模型配置或稍后重试。'}
+                      </p>
+                    </div>
+                  )}
+                  {detail.reports.length === 0 && isCancelled && (
+                    <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-xs text-fg-muted">
+                      该研究批次已取消，未生成研报。
+                    </div>
+                  )}
+                  {detail.reports.length === 0 && !isRunning && !isFailed && !isCancelled && (
+                    <div className="rounded-xl border border-line bg-surface px-5 py-6 text-center text-xs text-fg-muted">
+                      当前批次暂无已归档研报，可点击右上角「刷新」重试。
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
           </Modal>
         </div>
       )}

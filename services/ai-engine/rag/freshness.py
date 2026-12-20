@@ -226,11 +226,41 @@ def detect_conflicts(items: list[dict[str, Any]], limit: int = 3) -> list[dict[s
 
     conflicts: list[dict[str, Any]] = []
     for metric, observations in by_metric.items():
-        periods = {entry["period"] for entry in observations if entry["period"]}
-        values = {entry["value"] for entry in observations}
-        units = {entry["unit"] for entry in observations}
+        # 按 (period, value) 去重，避免同一报告期/同一数值重复塞进冲突列表
+        deduped: list[dict[str, Any]] = []
+        seen_pairs: set[tuple[str, Decimal]] = set()
+        for entry in observations:
+            key = (entry["period"], entry["value"])
+            if key in seen_pairs:
+                continue
+            seen_pairs.add(key)
+            deduped.append(entry)
+
+        periods = {entry["period"] for entry in deduped if entry["period"]}
+        values = {entry["value"] for entry in deduped}
+        units = {entry["unit"] for entry in deduped}
         if len(periods) < 2 or len(values) < 2 or len(units) != 1:
             continue  # 单位不同不换算比较，避免跨币种/跨量纲误报
+
+        dimension = deduped[0]["dimension"]
+        if dimension == "money":
+            min_v = min(values)
+            max_v = max(values)
+            denom = max(abs(min_v), abs(max_v))
+            if denom > 0 and (max_v - min_v) / denom <= Decimal("0.001"):
+                continue  # 金额四舍五入差异 <= 0.1%（如 7281.34 vs 7281.3）不视为冲突
+
+        # 优先选取数值确实不同的代表观测，避免前几条全是重复值
+        distinct_obs: list[dict[str, Any]] = []
+        seen_values: set[Decimal] = set()
+        for entry in deduped:
+            if entry["value"] in seen_values:
+                continue
+            seen_values.add(entry["value"])
+            distinct_obs.append(entry)
+            if len(distinct_obs) >= limit:
+                break
+
         conflicts.append({
             "metric": metric,
             "note": "同一指标在不同报告期取值不同，引用时必须绑定报告期",
@@ -238,7 +268,7 @@ def detect_conflicts(items: list[dict[str, Any]], limit: int = 3) -> list[dict[s
                 "value": entry["valueRaw"],
                 "asOf": entry["asOf"] or entry["period"] or None,
                 "chunkUid": entry["chunkUid"],
-            } for entry in observations[:limit]],
+            } for entry in distinct_obs],
         })
         if len(conflicts) >= limit:
             break

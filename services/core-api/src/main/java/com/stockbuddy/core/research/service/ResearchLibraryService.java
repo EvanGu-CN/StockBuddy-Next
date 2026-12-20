@@ -186,10 +186,11 @@ public class ResearchLibraryService {
                 .map(RevisionView::revisionNo)
                 .findFirst()
                 .orElse(revisions.isEmpty() ? null : revisions.get(revisions.size() - 1).revisionNo());
-        return new ResearchReportDetail(report.getId(), report.getSourceType(), report.getTitle(),
-                report.getSummary(), report.getMarket(), report.getSecid(), report.getStatus(),
-                report.getCurrentRevisionId(), currentNo, report.getReportMarkdown(),
-                report.getSanitizedHtml(), report.getCitationsJson(), revisions, report.getCreatedAt());
+        return new ResearchReportDetail(report.getId(), report.getSourceType(), report.getMethodType(),
+                report.getTitle(), report.getSummary(), report.getMarket(), report.getSecid(),
+                report.getStatus(), report.getCurrentRevisionId(), currentNo, report.getReportMarkdown(),
+                report.getSanitizedHtml(), report.getCitationsJson(), report.getAgentTraceJson(),
+                revisions, report.getCreatedAt());
     }
 
     public List<RevisionView> revisions(Long userId, Long reportId) {

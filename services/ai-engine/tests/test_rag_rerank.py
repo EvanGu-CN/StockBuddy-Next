@@ -72,6 +72,23 @@ def test_detect_conflicts_ignores_equal_values_and_mixed_units():
     assert detect_conflicts(mixed_unit) == []
 
 
+def test_detect_conflicts_ignores_small_rounding_and_dedupes_values():
+    rounding = [
+        {"chunk_uid": "a", "content": "营业收入 7281.34 亿元", "as_of": "2026-09-30"},
+        {"chunk_uid": "b", "content": "营业收入 7281.3 亿元", "as_of": "2026-12-20"},
+    ]
+    assert detect_conflicts(rounding) == []
+
+    repeated = [
+        {"chunk_uid": "a", "content": "每股收益 5.55 元", "as_of": "2026-09-30"},
+        {"chunk_uid": "b", "content": "每股收益 5.55 元", "as_of": "2026-10-29"},
+        {"chunk_uid": "c", "content": "每股收益 8.64 元", "as_of": "2026-12-20"},
+    ]
+    conflicts = detect_conflicts(repeated)
+    assert len(conflicts) == 1
+    assert [v["value"] for v in conflicts[0]["values"]] == ["5.55 元", "8.64 元"]
+
+
 def test_detect_conflicts_supports_english_announcements():
     """港股英文公告与 A 股中文年报共用同一套指标口径。"""
     items = [

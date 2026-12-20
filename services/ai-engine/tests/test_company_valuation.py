@@ -120,6 +120,45 @@ def test_sina_fx_empty_or_unpriced_feed_is_none():
     assert parse_sina_fx('var hq_str_HKDCNY="11:30:35,-,-,-,0,-,-,-,-,港元人民币,2026-12-04";') is None
 
 
+async def test_valuation_history_caches_per_entity_and_fetches_pages_concurrently():
+    provider = EastmoneyValuationHistoryProvider(
+        clock=lambda: datetime(2026, 12, 4, 11, 30, tzinfo=SHANGHAI),
+        cache_ttl_seconds=3600,
+    )
+    calls: list[str] = []
+
+    async def fake_get(url: str) -> str:
+        calls.append(url)
+        if "pageNumber=1" in url:
+            rows = [_row(f"2026-01-{(i % 28) + 1:02d} 00:00:00", 10.0, 1.0) for i in range(500)]
+            # ensure unique trade dates >= 500 by using day offsets
+            base = datetime(2025, 1, 1).date()
+            rows = [_row((base + timedelta(days=i)).isoformat() + " 00:00:00", 10.0, 1.0) for i in range(500)]
+            return json.dumps({"result": {"pages": 3, "data": rows}}, ensure_ascii=False)
+        if "pageNumber=2" in url:
+            return json.dumps({"result": {"pages": 3, "data": [_row("2024-06-01 00:00:00", 9.0, 0.9)]}}, ensure_ascii=False)
+        if "pageNumber=3" in url:
+            return json.dumps({"result": {"pages": 3, "data": [_row("2023-06-01 00:00:00", 8.0, 0.8)]}}, ensure_ascii=False)
+        return json.dumps({"result": {"pages": 3, "data": []}}, ensure_ascii=False)
+
+    provider.http_get = fake_get
+    first = await provider.fetch("A_SHARE", "1.601318", 5)
+    assert len(calls) == 3
+    assert len(first["items"]) == 502
+    assert first["items"][0]["tradeDate"] > first["items"][-1]["tradeDate"]
+
+    # Cache hit: no additional upstream call
+    second = await provider.fetch("A_SHARE", "1.601318", 5)
+    assert len(calls) == 3
+    assert len(second["items"]) == 502
+
+    # Different entity or window misses cache
+    await provider.fetch("A_SHARE", "1.600519", 5)
+    assert len(calls) == 6
+    await provider.fetch("A_SHARE", "1.601318", 3)
+    assert len(calls) == 9
+
+
 async def test_fx_provider_returns_unified_contract():
     provider = SinaFxProvider(clock=lambda: datetime(2026, 12, 4, 11, 31, tzinfo=SHANGHAI))
 

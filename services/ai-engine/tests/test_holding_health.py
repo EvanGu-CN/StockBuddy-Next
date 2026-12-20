@@ -143,7 +143,21 @@ async def test_narrative_explicitly_disables_thinking():
 
     assert captured.get("thinking") is False
     assert captured.get("disable_thinking") is True
-    assert captured.get("max_tokens") == 600
+    assert captured.get("max_tokens") == 2048
+
+
+async def test_narrative_allows_unlimited_max_tokens():
+    captured: dict = {}
+
+    class _CheckingLLM:
+        async def chat(self, messages, **kwargs):
+            captured.update(kwargs)
+            return LLMResponse(content="稳健。", prompt_tokens=5, completion_tokens=3, model="fake")
+
+    runner = HoldingHealthRunner(_CheckingLLM(), max_tokens=0)
+    await runner.run(task())
+
+    assert captured.get("max_tokens") is None
 
 
 async def test_dual_currency_keeps_separate_denominators_and_passes_ladder_to_narrative():

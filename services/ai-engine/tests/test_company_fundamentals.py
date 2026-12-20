@@ -90,6 +90,43 @@ def test_missing_metrics_stay_none_and_are_never_zero():
     assert items[0]["revenue"] == "728134000000"
 
 
+def test_a_share_payload_maps_extended_quality_and_insurance_metrics():
+    row = _a_row(
+        KCFJCXSYJLR=91587000000,
+        KCFJCXSYJLRTZ=-35.53,
+        XSJLL=16.28,
+        XSMLL=None,
+        MGJYXJJE=31.31,
+        MGJYXJJETZ=66.66,
+        NCO_NETPROFIT=4.78,
+        ZCFZL=89.80,
+        TAXRATE=9.57,
+        DJD_TOI_YOY=-54.04,
+        DJD_DPNP_YOY=-93.74,
+        DJD_DPNP_QOQ=-93.99,
+        NBV_LIFE=30987000000,
+        NBV_RATE=24,
+        EARNED_PREMIUM=422944000000,
+        NET_ROI=3.33,
+    )
+    item = parse_a_share_payload(_a_payload(row))[0]
+    assert item["deductNetProfit"] == "91587000000"
+    assert item["deductProfitYoy"] == "-35.53"
+    assert item["netMargin"] == "16.28"
+    assert item["grossMargin"] is None
+    assert item["ocfPerShare"] == "31.31"
+    assert item["ocfToNetProfit"] == "4.78"
+    assert item["debtRatio"] == "89.8"
+    assert item["taxRate"] == "9.57"
+    assert item["qRevenueYoy"] == "-54.04"
+    assert item["qProfitYoy"] == "-93.74"
+    assert item["qProfitQoq"] == "-93.99"
+    assert item["nbvLife"] == "30987000000"
+    assert item["nbvRate"] == "24"
+    assert item["earnedPremium"] == "422944000000"
+    assert item["netRoi"] == "3.33"
+
+
 def test_report_type_prefers_the_label_and_never_confuses_interim_with_annual():
     assert parse_a_share_payload(_a_payload(_a_row(REPORT_TYPE="2026半年报")))[0]["reportType"] == "H1"
     assert parse_a_share_payload(_a_payload(_a_row(REPORT_TYPE="2026年报")))[0]["reportType"] == "ANNUAL"

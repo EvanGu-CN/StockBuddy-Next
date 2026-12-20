@@ -149,7 +149,7 @@ class TwoStageValuationRunner:
     def __init__(self, llm_client, evidence_provider: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]] | None = None,
                  engine_version: str = "v2.0.0", max_repairs: int = 2,
                  llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None,
-                 stage1_max_tokens: int = 1500, stage2_max_tokens: int = 1200,
+                 stage1_max_tokens: int | None = 4096, stage2_max_tokens: int | None = 2048,
                  stage1_thinking: bool = False,
                  tool_loop: Callable[[dict[str, Any], Any], Awaitable[EvidenceBundle]] | None = None) -> None:
         self._llm = llm_client
@@ -160,11 +160,12 @@ class TwoStageValuationRunner:
         self._engine_version = engine_version
         self._max_repairs = max_repairs
         self._llm_resolver = llm_resolver or make_task_resolver(llm_client)
-        # Java 侧任务 deadline 默认 60s：两阶段输出都必须封顶，否则必然超时；
-        # 该 Ark/DeepSeek 模型的 thinking token 也计入 max_tokens，开思考会吃满预算且 >90s，
-        # 因此估值链路默认关闭 thinking（需要时可通过构造参数显式打开）。
-        self._stage1_max_tokens = max(200, int(stage1_max_tokens))
-        self._stage2_max_tokens = max(200, int(stage2_max_tokens))
+        # 输出长度支持配置；传 None 或 <= 0 表示不限制（由模型自身上限决定）。
+        # Ark/DeepSeek 模型的 thinking token 计入 max_tokens，估值链路默认关闭 thinking。
+        self._stage1_max_tokens = (None if stage1_max_tokens is None or int(stage1_max_tokens) <= 0
+                                   else max(200, int(stage1_max_tokens)))
+        self._stage2_max_tokens = (None if stage2_max_tokens is None or int(stage2_max_tokens) <= 0
+                                   else max(200, int(stage2_max_tokens)))
         self._stage1_thinking = bool(stage1_thinking)
 
     async def run(self, task: dict[str, Any], cancel_check: Callable[[str], Awaitable[bool]] | None = None) -> dict[str, Any]:

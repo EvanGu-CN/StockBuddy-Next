@@ -15,9 +15,11 @@ Hard rules (design doc §7.4, §7.9, §7.10):
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import time
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable
@@ -35,7 +37,8 @@ FX_ENDPOINT = "https://hq.sinajs.cn/list="
 ALLOWED_VALUATION_HOSTS = frozenset({"datacenter-web.eastmoney.com"})
 ALLOWED_FX_HOSTS = frozenset({"hq.sinajs.cn"})
 
-DEFAULT_TIMEOUT_SECONDS = 3.0
+DEFAULT_TIMEOUT_SECONDS = 5.0
+DEFAULT_CACHE_TTL_SECONDS = 3600
 DEFAULT_YEARS = 5
 MAX_YEARS = 10
 PAGE_SIZE = 500
@@ -50,10 +53,14 @@ class EastmoneyValuationHistoryProvider:
 
     def __init__(self, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
                  http_get: Callable[[str], Awaitable[str]] | None = None,
-                 clock: Callable[[], datetime] | None = None) -> None:
+                 clock: Callable[[], datetime] | None = None,
+                 cache_ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS) -> None:
         self._timeout = timeout_seconds
         self.http_get = http_get
         self._clock = clock or (lambda: datetime.now(tz=SHANGHAI))
+        self._cache_ttl = max(0, int(cache_ttl_seconds))
+        # 按 (market, secid, years) 严格隔离，严禁跨 A/H 实体共享缓存
+        self._cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
 
     async def fetch(self, market: str, secid: str, years: int = DEFAULT_YEARS) -> dict[str, Any]:
         code = to_eastmoney_secid(market, secid)
@@ -64,26 +71,85 @@ class EastmoneyValuationHistoryProvider:
             return self._payload(market, secid, window, now, [],
                                  "valuation_history_unavailable")
 
+        cache_key = (market, secid, window)
+        if self._cache_ttl > 0:
+            cached = self._cache.get(cache_key)
+            if cached is not None and cached[0] > time.monotonic():
+                return dict(cached[1], items=list(cached[1]["items"]))
+
         numeric = code.split(".", 1)[1]
         cutoff = _shift_years(now.date(), window)
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
 
-        for page in range(1, MAX_PAGES + 1):
-            text = await self._get_text(build_history_url(numeric, cutoff, page))
-            batch = parse_history_payload(text)
-            if not batch:
-                break
+        def _merge(batch: list[dict[str, Any]]) -> None:
             for item in batch:
                 if item["tradeDate"] not in seen:
                     seen.add(item["tradeDate"])
                     items.append(item)
-            if len(batch) < PAGE_SIZE:
-                break
+
+        if self.http_get is not None:
+            first_text = await self._get_text(build_history_url(numeric, cutoff, 1))
+            first_batch, total_pages = _parse_history_page(first_text)
+            _merge(first_batch)
+            if len(first_batch) >= PAGE_SIZE:
+                limit_pages = min(total_pages, MAX_PAGES) if total_pages > 1 else MAX_PAGES
+                if total_pages > 1:
+                    rest = await asyncio.gather(*[
+                        self._get_text(build_history_url(numeric, cutoff, page))
+                        for page in range(2, limit_pages + 1)
+                    ])
+                    for text in rest:
+                        _merge(parse_history_payload(text))
+                else:
+                    for page in range(2, limit_pages + 1):
+                        text = await self._get_text(build_history_url(numeric, cutoff, page))
+                        batch = parse_history_payload(text)
+                        if not batch:
+                            break
+                        _merge(batch)
+                        if len(batch) < PAGE_SIZE:
+                            break
+        else:
+            headers = {
+                "Referer": "https://data.eastmoney.com/",
+                "User-Agent": "Mozilla/5.0",
+            }
+            async with httpx.AsyncClient(timeout=self._timeout, headers=headers) as client:
+                async def _fetch_page(page_no: int) -> str:
+                    url = build_history_url(numeric, cutoff, page_no)
+                    ensure_valuation_host(url)
+                    response = await client.get(url)
+                    response.raise_for_status()
+                    return response.text
+
+                first_text = await _fetch_page(1)
+                first_batch, total_pages = _parse_history_page(first_text)
+                _merge(first_batch)
+                if len(first_batch) >= PAGE_SIZE:
+                    limit_pages = min(total_pages, MAX_PAGES) if total_pages > 1 else MAX_PAGES
+                    if total_pages > 1:
+                        rest = await asyncio.gather(*[
+                            _fetch_page(page) for page in range(2, limit_pages + 1)
+                        ])
+                        for text in rest:
+                            _merge(parse_history_payload(text))
+                    else:
+                        for page in range(2, limit_pages + 1):
+                            batch = parse_history_payload(await _fetch_page(page))
+                            if not batch:
+                                break
+                            _merge(batch)
+                            if len(batch) < PAGE_SIZE:
+                                break
 
         items.sort(key=lambda item: item["tradeDate"], reverse=True)
-        return self._payload(market, secid, window, now, items,
-                             None if items else "valuation_history_unavailable")
+        payload = self._payload(market, secid, window, now, items,
+                                None if items else "valuation_history_unavailable")
+        if items and self._cache_ttl > 0:
+            self._cache[cache_key] = (time.monotonic() + self._cache_ttl,
+                                      dict(payload, items=list(items)))
+        return payload
 
     def _payload(self, market: str, secid: str, years: int, now: datetime,
                  items: list[dict[str, Any]], error: str | None) -> dict[str, Any]:
@@ -164,6 +230,21 @@ def build_history_url(numeric_code: str, cutoff: date, page: int) -> str:
         "client": "WEB",
     })
     return f"{VALUATION_HISTORY_ENDPOINT}?{query}"
+
+
+def _parse_history_page(text: str) -> tuple[list[dict[str, Any]], int]:
+    """Parse one page of ``RPT_VALUEANALYSIS_DET`` and return ``(items, total_pages)``."""
+    try:
+        document = json.loads(text)
+    except (TypeError, ValueError):
+        logger.debug("eastmoney valuation history payload is not json")
+        return [], 1
+    result = (document or {}).get("result") or {}
+    try:
+        total_pages = max(1, int(result.get("pages") or 1))
+    except (TypeError, ValueError):
+        total_pages = 1
+    return parse_history_payload(text), total_pages
 
 
 def parse_history_payload(text: str) -> list[dict[str, Any]]:

@@ -23,10 +23,10 @@ function parseTrace(raw: string | null | undefined): AgentTrace | null {
 }
 
 function statusClass(status: string): string {
-  if (status === 'OK') return 'bg-emerald-500/15 text-emerald-300'
-  if (status === 'DEGRADED') return 'bg-amber-500/15 text-amber-300'
-  if (status === 'CANCELLED') return 'bg-slate-500/15 text-slate-400'
-  return 'bg-red-500/15 text-red-300'
+  if (status === 'OK') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+  if (status === 'DEGRADED') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+  if (status === 'CANCELLED') return 'bg-slate-500/15 text-slate-600 dark:text-slate-400'
+  return 'bg-red-500/15 text-red-700 dark:text-red-300'
 }
 
 function RoleCard({ role }: { role: AgentRoleTrace }) {
@@ -35,33 +35,35 @@ function RoleCard({ role }: { role: AgentRoleTrace }) {
   const citations = Array.isArray(role.citations) ? role.citations : []
   const summary = typeof role.summary === 'string' ? role.summary : ''
   return (
-    <div className="rounded-lg border border-line bg-ink/40 px-2.5 py-2">
+    <div className="rounded-lg border border-line bg-panel px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="text-xs font-semibold text-white">{role.title}</div>
+        <div className="text-xs font-semibold text-fg">{role.title}</div>
         <span className={`pill ${statusClass(role.status)}`}>{role.status}</span>
       </div>
-      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-500">
+      <div className="num mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-fg-muted">
         <span>{role.rounds ?? 0} 轮</span>
         <span>{role.toolCalls ?? 0} 次工具</span>
         <span>{(role.promptTokens ?? 0) + (role.completionTokens ?? 0)} tokens</span>
         <span>{role.elapsedMs ?? 0} ms</span>
         <span>{citations.length} 条引用</span>
-        {role.fallback === true ? <span className="text-amber-300">规则回退</span> : null}
+        {role.fallback === true ? (
+          <span className="font-medium text-amber-700 dark:text-amber-300">规则回退</span>
+        ) : null}
       </div>
       {summary !== '' && (
-        <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-400">{summary}</p>
+        <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-fg-muted">{summary}</p>
       )}
       {steps.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-1">
+        <div className="mt-1.5 flex flex-wrap gap-1">
           {steps.map((step, index) => (
             <span
               key={`${step.tool}-${index}`}
-              className={`rounded px-1.5 py-0.5 text-[10px] ${
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                 step.status === 'OK'
-                  ? 'bg-slate-500/15 text-slate-400'
+                  ? 'bg-surface text-fg-muted border border-line/70'
                   : step.status === 'SKIPPED'
-                    ? 'bg-amber-500/15 text-amber-300'
-                    : 'bg-red-500/15 text-red-300'
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-red-500/15 text-red-700 dark:text-red-300'
               }`}
               title={step.error ?? step.query ?? ''}
             >
@@ -71,7 +73,21 @@ function RoleCard({ role }: { role: AgentRoleTrace }) {
         </div>
       )}
       {gaps.length > 0 && (
-        <div className="mt-1 text-[10px] text-amber-300">缺口：{gaps.join('；')}</div>
+        <div
+          className={`mt-1.5 text-[11px] ${
+            role.role === 'moderator'
+              ? 'text-amber-700 dark:text-amber-300'
+              : 'text-fg-muted'
+          }`}
+          title={
+            role.role === 'moderator'
+              ? undefined
+              : '仅反映该角色独立取证时的视角边界，部分指标可能已由其他角色补齐'
+          }
+        >
+          {role.role === 'moderator' ? '缺口：' : '单角色视角缺口：'}
+          {gaps.join('；')}
+        </div>
       )}
     </div>
   )
@@ -95,27 +111,41 @@ export default function AgentTracePanel({ traceJson }: { traceJson?: string | nu
     ? trace.arbitration.droppedRoles
     : []
   const conflicts = Array.isArray(trace.ledger.conflicts) ? trace.ledger.conflicts : []
+  const hasRemainingGaps = Array.isArray(trace.arbitration.remainingGaps)
+  const remainingGaps = hasRemainingGaps ? trace.arbitration.remainingGaps! : []
 
   return (
-    <details className="mt-3 rounded-xl border border-brand/30 bg-brand/5 px-3 py-2" open>
-      <summary className="cursor-pointer text-xs font-semibold text-brand">
+    <details className="mt-3 rounded-xl border border-ai-border bg-ai-bg px-3.5 py-2.5" open>
+      <summary className="cursor-pointer text-xs font-semibold text-ai">
         Agent 协作记录（{workers.length} Worker + 1 仲裁）
       </summary>
-      <div className="mt-2 grid gap-2 md:grid-cols-2">
+      <div className="mt-2.5 grid gap-2.5 md:grid-cols-2">
         {workers.map((role) => (
           <RoleCard key={role.role} role={role} />
         ))}
         {moderator !== undefined && <RoleCard role={moderator} />}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-500">
+      <div className="num mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-muted">
         <span>证据账本 {trace.ledger.total} 条 / 采用 {trace.ledger.used} 条</span>
         <span>支持角色 {supportedRoles.join('、') || '—'}</span>
         <span>未支持 {droppedRoles.join('、') || '无'}</span>
         <span>非法引用 {trace.arbitration.invalidCitations}</span>
         <span>总耗时 {trace.elapsedMs} ms</span>
       </div>
+      {hasRemainingGaps && (
+        remainingGaps.length > 0 ? (
+          <div className="mt-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+            <span className="font-semibold">团队全局剩余缺口：</span>
+            {remainingGaps.join('；')}
+          </div>
+        ) : (
+          <div className="mt-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+            团队全局缺口：无（各角色证据已互补闭环）
+          </div>
+        )
+      )}
       {conflicts.length > 0 && (
-        <div className="mt-1 space-y-0.5 text-[10px] text-amber-300">
+        <div className="mt-1.5 space-y-0.5 text-[11px] text-amber-700 dark:text-amber-300">
           {conflicts.map((conflict) => (
             <div key={conflict.metric}>
               跨期冲突 · {conflict.metric}：

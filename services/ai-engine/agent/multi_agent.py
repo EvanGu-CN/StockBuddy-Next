@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable
 from evidence.bundle import EvidenceItem
 from rag.freshness import detect_conflicts
 
-TOOL_TIMEOUT_SECONDS = 8.0
+TOOL_TIMEOUT_SECONDS = 15.0
 MAX_EXCERPT_CHARS = 320
 
 
@@ -40,23 +40,23 @@ ROLES: tuple[AgentRole, ...] = (
     AgentRole(
         key="financial",
         title="财务 Agent",
-        focus="只关注已披露财务事实：营业收入、利润、ROE、现金流、分红与报告期。",
-        query_hint="营业收入 净利润 ROE 经营现金流 分红 报告期",
-        tools=("financial_snapshot", "rag_search"),
+        focus="分析多期已披露财务表现与盈利质量：2年营收/归母净利润/扣非净利走势、单季同比与环比拐点、毛利率/净利率、ROE/EPS/每股净资产变化、每股经营现金流与现金含量（经营现金流/净利）、资产负债率、实际税率、行业核心指标（如寿险NBV/NBV率/净投资收益率）以及历年现金分红方案与分红率。",
+        query_hint="营业收入 净利润 扣非 ROE 经营现金流 分红",
+        tools=("financial_snapshot", "dividend_history", "announcements", "rag_search"),
     ),
     AgentRole(
         key="risk",
         title="风险 Agent",
-        focus="只关注风险与反向证据：诉讼、减值、处罚、商誉、关联交易、审计意见与监管问询。",
-        query_hint="诉讼 减值 处罚 商誉 关联交易 审计 监管问询 风险",
-        tools=("rag_search", "web_search"),
+        focus="识别真实经营、行业周期、治理与合规风险：第1轮先并发读取官方公告列表与 rag_search；若内部库为空，第2轮充分利用工具预算做2次不同主题的简短精准 web_search（① 经营/资产质量/偿付能力/分业务下行线索；② 监管处罚/问询/诉讼合规核查），必要时用 fetch_url 核对白名单原文。",
+        query_hint="业绩 风险 监管 问询",
+        tools=("announcements", "rag_search", "web_search", "fetch_url"),
     ),
     AgentRole(
         key="valuation",
         title="估值 Agent",
-        focus="只关注估值线索：PE/PB、股息率、市值、可比公司与行业估值；禁止给出买卖价或目标价。",
-        query_hint="PE PB 股息率 市值 可比公司 行业估值 估值分位",
-        tools=("rag_search", "web_search"),
+        focus="建立定量估值锚点：第1轮并发读取 quote_snapshot（现价/PE/PB/股息率/总市值）、valuation_history（近5年PE与PB双分位/中位数）、dividend_history（历年现金分红与年度分红率）与 financial_snapshot（ROE/EPS/BVPS），评估 PB-ROE 与股息安全边际；第2轮用 web_search 检索同业可比公司 PE/PB/股息率完成横向估值锚定。严禁混淆 A/H 实体，严禁输出买卖价或目标价。",
+        query_hint="同业 可比 PE PB 股息率 估值",
+        tools=("quote_snapshot", "valuation_history", "dividend_history", "financial_snapshot", "rag_search", "web_search"),
     ),
 )
 
@@ -90,20 +90,34 @@ class EvidenceLedger:
         return counts
 
 
+def _normalize_max_tokens(value: int | None) -> int | None:
+    """Return ``None`` when uncapped (``None`` or ``<= 0``), else floor at 200."""
+    if value is None or int(value) <= 0:
+        return None
+    return max(200, int(value))
+
+
 class MultiAgentResearchRunner:
     def __init__(self, llm: Any, toolbox: Any, *,
-                 max_rounds: int = 2,
-                 max_tool_calls_per_worker: int = 3,
-                 max_tokens_per_round: int = 900,
-                 token_budget_per_worker: int = 4200,
-                 overall_timeout_seconds: float = 60.0,
+                 max_rounds: int = 3,
+                 max_tool_calls_per_worker: int = 5,
+                 max_tokens_per_round: int | None = 4096,
+                 worker_synthesis_max_tokens: int | None = 4096,
+                 moderator_max_tokens: int | None = 8192,
+                 token_budget_per_worker: int = 24000,
+                 tool_timeout_seconds: float = TOOL_TIMEOUT_SECONDS,
+                 overall_timeout_seconds: float = 180.0,
                  clock: Callable[[], int] | None = None) -> None:
         self._llm = llm
         self._toolbox = toolbox
         self._max_rounds = max(1, int(max_rounds))
         self._max_tool_calls = max(1, int(max_tool_calls_per_worker))
-        self._max_tokens_per_round = max(200, int(max_tokens_per_round))
-        self._token_budget_per_worker = max(800, int(token_budget_per_worker))
+        self._max_tokens_per_round = _normalize_max_tokens(max_tokens_per_round)
+        self._worker_synthesis_max_tokens = _normalize_max_tokens(worker_synthesis_max_tokens)
+        self._moderator_max_tokens = _normalize_max_tokens(moderator_max_tokens)
+        raw_budget = int(token_budget_per_worker)
+        self._token_budget_per_worker = 0 if raw_budget <= 0 else max(800, raw_budget)
+        self._tool_timeout = max(2.0, float(tool_timeout_seconds))
         self._overall_timeout = max(5.0, float(overall_timeout_seconds))
         self._clock = clock or (lambda: int(time.time() * 1000))
 
@@ -143,11 +157,7 @@ class MultiAgentResearchRunner:
         dropped = [finding["role"] for finding in findings
                    if not finding.get("citations") or not finding.get("summary")]
 
-        conflicts = detect_conflicts([{
-            "chunk_uid": item.chunk_uid,
-            "content": item.content,
-            "as_of": item.as_of,
-        } for item in ledger.ordered()])
+        conflicts = _financial_conflicts(ledger)
 
         report = moderator.pop("report")
         appendix = self._evidence_appendix(supported, ledger)
@@ -162,8 +172,16 @@ class MultiAgentResearchRunner:
                 seen.add(item.chunk_uid)
                 unique_used.append(item)
 
-        citations = [{"chunk_uid": item.chunk_uid, "page_no": None,
-                      "section_path": getattr(item, "title", None)} for item in unique_used]
+        citations = [{
+            "chunk_uid": item.chunk_uid,
+            "page_no": None,
+            "section_path": getattr(item, "title", None) or item.source_type,
+            "title": getattr(item, "title", None),
+            "source_type": item.source_type,
+            "as_of": item.as_of,
+            "url": item.url,
+            "snippet": " ".join(str(item.content or "").split())[:260],
+        } for item in unique_used]
         total_tokens = sum(int(finding.get("promptTokens", 0)) + int(finding.get("completionTokens", 0))
                            for finding in findings) + moderator["promptTokens"] + moderator["completionTokens"]
         status = "SUCCEEDED"
@@ -192,12 +210,16 @@ class MultiAgentResearchRunner:
                 "droppedRoles": dropped,
                 "invalidCitations": moderator.get("invalidCitations", 0),
                 "uncitedFindings": len(dropped),
+                "remainingGaps": _remaining_team_gaps(findings, ledger),
             },
             "budget": {
                 "maxWorkers": len(ROLES),
                 "maxRounds": self._max_rounds,
                 "maxToolCallsPerWorker": self._max_tool_calls,
                 "tokenBudgetPerWorker": self._token_budget_per_worker,
+                "toolTimeoutSeconds": self._tool_timeout,
+                "workerMaxTokens": self._max_tokens_per_round,
+                "moderatorMaxTokens": self._moderator_max_tokens,
                 "overallTimeoutSeconds": self._overall_timeout,
             },
             "elapsedMs": int((time.perf_counter() - started) * 1000),
@@ -237,6 +259,7 @@ class MultiAgentResearchRunner:
         ]
         collected: list[Any] = []
         last_content = ""
+        empty_rag_seen = False
 
         for round_no in range(1, self._max_rounds + 1):
             if await cancel_check():
@@ -245,7 +268,8 @@ class MultiAgentResearchRunner:
             if self._clock() >= deadline:
                 trace.update(status="DEGRADED", stopReason="deadline")
                 break
-            if trace["promptTokens"] + trace["completionTokens"] >= self._token_budget_per_worker:
+            if (self._token_budget_per_worker > 0
+                    and trace["promptTokens"] + trace["completionTokens"] >= self._token_budget_per_worker):
                 trace.update(status="DEGRADED", stopReason="token_budget")
                 break
             try:
@@ -303,23 +327,38 @@ class MultiAgentResearchRunner:
                     continue
                 if arguments.get("query"):
                     step["query"] = str(arguments["query"])[:120]
+                if name == "rag_search" and empty_rag_seen:
+                    step.update(status="SKIPPED", error="rag_empty_for_entity")
+                    trace["steps"].append(step)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": json.dumps({
+                            "hits": 0,
+                            "skipped": "rag_empty_for_entity",
+                            "hint": "内部知识库暂无该标的文档，请勿再次调用 rag_search，请改用其他允许的工具或基于已有证据收口。",
+                        }, ensure_ascii=False),
+                    })
+                    continue
                 tool_started = time.perf_counter()
                 try:
                     items, detail = await asyncio.wait_for(
-                        self._toolbox.dispatch(name, task, arguments), timeout=TOOL_TIMEOUT_SECONDS)
+                        self._toolbox.dispatch(name, task, arguments), timeout=self._tool_timeout)
                     step["elapsedMs"] = int((time.perf_counter() - tool_started) * 1000)
                     step["items"] = len(items)
                     if detail.get("error"):
                         step.update(status="ERROR", error=str(detail["error"])[:120])
                     elif detail.get("skipped"):
                         step.update(status="SKIPPED", error=str(detail["skipped"])[:120])
+                    if name == "rag_search" and len(items) == 0 and step["status"] == "OK":
+                        empty_rag_seen = True
                     ledger.add(items)
                     collected.extend(items)
                     messages.append({"role": "tool", "tool_call_id": call_id,
                                      "content": self._tool_message(items, detail)})
                 except asyncio.TimeoutError:
                     step.update(status="TIMEOUT", elapsedMs=int((time.perf_counter() - tool_started) * 1000),
-                                error=f"timeout>{TOOL_TIMEOUT_SECONDS:g}s")
+                                error=f"timeout>{self._tool_timeout:g}s")
                     messages.append({"role": "tool", "tool_call_id": call_id,
                                      "content": json.dumps({"error": "tool timeout"}, ensure_ascii=False)})
                 except Exception as exc:  # noqa: BLE001 - tool fault is bounded
@@ -345,7 +384,8 @@ class MultiAgentResearchRunner:
             try:
                 response = await self._llm.chat(
                     synthesis, tools=None, temperature=0.1, thinking=False,
-                    disable_thinking=True, deadline_epoch_ms=deadline, max_tokens=700,
+                    disable_thinking=True, deadline_epoch_ms=deadline,
+                    max_tokens=self._worker_synthesis_max_tokens,
                 )
                 trace["promptTokens"] += int(getattr(response, "prompt_tokens", 0) or 0)
                 trace["completionTokens"] += int(getattr(response, "completion_tokens", 0) or 0)
@@ -363,7 +403,7 @@ class MultiAgentResearchRunner:
             trace["fallback"] = True
             if trace["status"] == "OK":
                 trace["status"] = "DEGRADED"
-        trace.update(summary=summary[:600], citations=citations[:6],
+        trace.update(summary=summary[:12000], citations=citations[:16],
                      gaps=(gaps + [f"仅取到 {len(collected)} 条证据"])[:4] if not collected else gaps[:4])
         trace["elapsedMs"] = int((time.perf_counter() - started) * 1000)
         return trace
@@ -379,9 +419,7 @@ class MultiAgentResearchRunner:
             "toolCalls": 0, "promptTokens": 0, "completionTokens": 0,
             "elapsedMs": 0, "steps": [], "model": "",
         }
-        conflicts = detect_conflicts([{
-            "chunk_uid": item.chunk_uid, "content": item.content, "as_of": item.as_of,
-        } for item in ledger.ordered()])
+        conflicts = _financial_conflicts(ledger)
 
         if not supported:
             trace.update(status="DEGRADED", summary="没有 Worker 产出可引用结论")
@@ -399,13 +437,13 @@ class MultiAgentResearchRunner:
         ledger_uids = set(ledger.items)
         messages = [
             {"role": "system", "content": self._moderator_system()},
-            {"role": "user", "content": self._moderator_user(question, supported, conflicts)},
+            {"role": "user", "content": self._moderator_user(question, supported, conflicts, ledger)},
         ]
         text = ""
         try:
             response = await self._llm.chat(
-                messages, temperature=0.1, thinking=False, disable_thinking=True,
-                deadline_epoch_ms=deadline, max_tokens=2400,
+                messages, temperature=0.15, thinking=False, disable_thinking=True,
+                deadline_epoch_ms=deadline, max_tokens=self._moderator_max_tokens,
             )
             trace["promptTokens"] = int(getattr(response, "prompt_tokens", 0) or 0)
             trace["completionTokens"] = int(getattr(response, "completion_tokens", 0) or 0)
@@ -415,17 +453,22 @@ class MultiAgentResearchRunner:
             trace.update(status="DEGRADED", gaps=[f"仲裁 LLM 失败：{type(exc).__name__}"])
 
         invalid = 0
+        valid = 0
         if text:
-            cited = set(re.findall(r"\[([A-Za-z0-9_.:\-]+)\]", text))
-            invalid = len(cited - ledger_uids)
-        if not text or invalid > 0 or not re.search(r"\[[A-Za-z0-9_.:\-]+\]", text):
+            text, valid, invalid = _normalize_and_audit_citations(text, ledger_uids)
+        if not text or valid == 0:
             if text and trace["status"] == "OK":
-                trace.update(status="DEGRADED", gaps=["仲裁输出引用了不存在的证据，已回退到确定性合成"])
+                reason = ("仲裁输出缺少有效证据引用，已回退到确定性合成"
+                          if invalid == 0
+                          else "仲裁输出引用了不存在的证据，已回退到确定性合成")
+                trace.update(status="DEGRADED", gaps=[reason])
             text = self._deterministic_report(task, question, findings, conflicts)
             trace["fallback"] = True
+        elif invalid > 0 and trace["status"] == "OK":
+            trace.update(gaps=[f"已自动剔除 {invalid} 个无效引用标签"])
 
         trace.update(summary=text[:400],
-                     citations=[uid for finding in supported for uid in finding["citations"]][:8])
+                     citations=[uid for finding in supported for uid in finding["citations"]][:24])
         trace["elapsedMs"] = int((time.perf_counter() - started) * 1000)
         return {"report": text, "trace": trace, "invalidCitations": invalid,
                 "promptTokens": trace["promptTokens"],
@@ -437,14 +480,18 @@ class MultiAgentResearchRunner:
 
     def _worker_system(self, role: AgentRole) -> str:
         return (
-            f"你是「{role.title}」，只负责一个研究视角：{role.focus}\n"
+            f"你是「{role.title}」，专注视角：{role.focus}\n"
             f"你只能调用这些工具：{', '.join(role.tools)}；调用其他工具会被服务端拒绝。\n"
             "硬性规则：\n"
-            "1. 只引用工具返回的 chunk_uid，格式 [uid]；不得编造数字、日期、来源或公司事实；\n"
-            "2. 证据不足时在 gaps 里明确写缺什么，不推测、不补常识；\n"
+            "1. 只引用工具返回的精确 chunk_uid，格式 [uid]，禁止编造数字、日期、来源或公司事实；\n"
+            "2. 把 85% 以上篇幅用于有信息增量的定量/定性分析（趋势对比、单季拐点、指标匹配、具体风险线索），"
+            "不要在 summary 里大段重复道歉或罗列“未取得××数据”——缺失项精炼放进 gaps 字段；\n"
             "3. 禁止给出买入价、卖出价或目标价；\n"
-            "4. 取证完成后只输出 JSON："
-            '{"summary":"你的视角结论","citations":["chunk_uid"],"gaps":["缺失项"]}，'
+            "4. 若 rag_search 返回 0 条，请勿重复检索，立刻切换其他允许工具（如 dividend_history / announcements / quote_snapshot / valuation_history / web_search）；"
+            "仅记录**本角色职责范围内**且用尽本角色允许工具后仍缺失的核心事实，不要越界报告其他角色负责的指标；"
+            "当结构化工具或 web_search 已补齐关键指标时，不要把“内部知识库返回 0 条”写成主要缺口（gaps 最多 3 条）；\n"
+            "5. 取证完成后只输出 JSON："
+            '{"summary":"结构化深度结论（充分展开关键数字、多期对比、逻辑推演与 [uid] 引用）","citations":["chunk_uid"],"gaps":["最多3条核心缺失项"]}，'
             "不要 Markdown 代码块，不要额外解释。"
         )
 
@@ -453,37 +500,67 @@ class MultiAgentResearchRunner:
             f"标的：{task.get('stockName')}（{task.get('market')} {task.get('secid')}）\n"
             f"研究问题：{question}\n"
             f"你的关注点：{role.focus}\n"
-            f"建议检索词：{role.query_hint}\n"
+            f"建议简短检索词：{role.query_hint}（web_search 建议“股票名+代码+2个关键词”）\n"
             f"预算：最多 {self._max_rounds} 轮、{self._max_tool_calls} 次工具调用。\n"
-            "请先调用工具取证，然后只输出约定的 JSON。"
+            "请先并发/优先调用高信噪比结构化工具取证，然后只输出约定的 JSON。"
         )
 
     @staticmethod
     def _moderator_system() -> str:
         return (
-            "你是多 Agent 投研团队的仲裁 Agent。你只能使用给定的 Worker findings 与证据引用，"
-            "不得新增事实、不得补写没有引用的结论。\n"
-            "要求：\n"
-            "1. 每条要点只保留 1~2 个最关键的 [chunk_uid] 引用，避免同一句末尾重复堆叠多个相同来源标签；\n"
-            "2. 同一指标在不同报告期取值不同时必须并列报告期与数值，不得合并；\n"
-            "3. 没有证据的视角不要写；每个维度控制在 3~4 条精炼要点；\n"
-            "4. 输出中文 Markdown，结构固定为：## 财务事实 / ## 风险与反证 / ## 估值线索 / ## 仲裁结论；\n"
-            "5. 必须在末尾输出 ## 仲裁结论（100~150 字，综合已支撑视角并点明最关键证据缺口）；\n"
-            "6. 禁止给出买入价、卖出价或目标价。"
+            "你是资深买方多 Agent 投研团队的仲裁 Agent（主笔）。你必须基于提供的 Worker findings 和 evidence 原文摘录，"
+            "撰写一份结构清晰、数据扎实、可直接支撑投资研究决策的中文 Markdown 深度研报。\n"
+            "硬性要求：\n"
+            "1. 每个关键事实/数字必须使用精确的 [chunk_uid] 引用，且**每个引用必须单独放在方括号里**（例如 [uid1] [uid2]），"
+            "严禁写成 [uid1, uid2] 或 【uid1】，严禁编造不存在的引用 ID、数字或日期；\n"
+            "2. 严格区分 A 股与 H 股口径，同一指标不同报告期并列展示并明确标注期间；\n"
+            "3. 正文 85% 以上篇幅必须提供有营养的分析（多期趋势与单季拐点、盈利质量、估值 vs 5年历史分位与 PB-ROE 匹配度、公告与经营层面风险因子），"
+            "严禁在正文中大段重复“数据不足/无法判断/未取得××”，所有证据边界统一精炼收口在最后一节；\n"
+            "4. 固定输出以下 5 个二级标题（不要增删改标题名；优先保证分析深度、数据完整度、定量推演与逻辑严密性，不人为压缩篇幅，确保每个章节都充分展开并完整收口）：\n"
+            "   ## 核心结论与投资画像\n"
+            "   ## 财务表现与盈利质量\n"
+            "   ## 估值定位与安全边际\n"
+            "   ## 风险因子与反向证据\n"
+            "   ## 关键待跟踪指标与证据边界\n"
+            "5. 严禁给出具体买入价、卖出价或目标价。"
         )
 
     @staticmethod
     def _moderator_user(question: str, findings: list[dict[str, Any]],
-                        conflicts: list[dict[str, Any]]) -> str:
-        payload = {
+                        conflicts: list[dict[str, Any]],
+                        ledger: EvidenceLedger | None = None) -> str:
+        evidence: list[dict[str, Any]] = []
+        if ledger is not None:
+            seen_uids: set[str] = set()
+            for finding in findings:
+                for uid in finding.get("citations") or []:
+                    if uid in seen_uids:
+                        continue
+                    item = ledger.get(uid)
+                    if item is None:
+                        continue
+                    seen_uids.add(uid)
+                    max_excerpt = (4800 if item.source_type == "FUNDAMENTALS"
+                                   else 1800 if item.source_type == "DIVIDEND"
+                                   else 1600 if item.source_type in ("QUOTE", "VALUATION_HISTORY")
+                                   else 1000)
+                    evidence.append({
+                        "chunk_uid": item.chunk_uid,
+                        "source_type": item.source_type,
+                        "title": getattr(item, "title", "") or "",
+                        "as_of": item.as_of,
+                        "excerpt": " ".join(str(item.content or "").split())[:max_excerpt],
+                    })
+        payload: dict[str, Any] = {
             "question": question,
             "findings": [{
                 "role": finding["title"], "summary": finding["summary"],
                 "citations": finding["citations"], "gaps": finding["gaps"],
             } for finding in findings],
+            "evidence": evidence,
             "conflicts": conflicts,
         }
-        return json.dumps(payload, ensure_ascii=False, indent=2) + "\n请合成最终研报。"
+        return json.dumps(payload, ensure_ascii=False, indent=2) + "\n请合成最终深度投研报告。"
 
     @staticmethod
     def _parse_arguments(raw: Any) -> dict[str, Any]:
@@ -537,6 +614,19 @@ class MultiAgentResearchRunner:
 
     @staticmethod
     def _tool_message(items: list[Any], detail: dict[str, Any]) -> str:
+        max_items = 10 if any(getattr(item, "source_type", "") == "ANNOUNCEMENT" for item in items) else 6
+
+        def _limit_for(source_type: str) -> int:
+            if source_type == "FUNDAMENTALS":
+                return 4800
+            if source_type == "DIVIDEND":
+                return 1800
+            if source_type in ("QUOTE", "VALUATION_HISTORY"):
+                return 1600
+            if source_type == "ANNOUNCEMENT":
+                return 1000
+            return 800
+
         payload: dict[str, Any] = {
             "hits": len(items),
             "items": [{
@@ -544,8 +634,8 @@ class MultiAgentResearchRunner:
                 "source_type": item.source_type,
                 "trust_level": item.trust_level,
                 "as_of": item.as_of,
-                "excerpt": " ".join(str(item.content or "").split())[:MAX_EXCERPT_CHARS],
-            } for item in items[:5]],
+                "excerpt": " ".join(str(item.content or "").split())[:_limit_for(str(item.source_type or ""))],
+            } for item in items[:max_items]],
         }
         if detail.get("error"):
             payload["error"] = str(detail["error"])[:140]
@@ -622,8 +712,113 @@ class MultiAgentResearchRunner:
         return max(self._clock() + 1000, min(overall, remaining))
 
 
+def _remaining_team_gaps(findings: list[dict[str, Any]], ledger: EvidenceLedger) -> list[str]:
+    """Deduplicate worker gaps and drop items already satisfied by another role's evidence."""
+    sources = ledger.source_counts()
+    has_valhist = sources.get("VALUATION_HISTORY", 0) > 0
+    has_dividend = sources.get("DIVIDEND", 0) > 0
+    has_fundamentals = sources.get("FUNDAMENTALS", 0) > 0
+    has_quote_yield = any(
+        item.source_type == "QUOTE" and "股息率=" in str(item.content or "")
+        for item in ledger.items.values()
+    )
+
+    remaining: list[str] = []
+    seen: set[str] = set()
+    for finding in findings:
+        role = str(finding.get("role") or "")
+        for raw in finding.get("gaps") or []:
+            text = " ".join(str(raw or "").split())
+            if not text or text in seen:
+                continue
+            # Filter out cross-role noise already covered by the shared ledger
+            is_rag_only = (
+                ("内部知识库" in text or "内部文档" in text or "rag_search" in text.lower())
+                and ("0条" in text.replace(" ", "") or "返回0" in text.replace(" ", "") or "无可用" in text)
+                and not any(k in text for k in ("偿付能力", "减值", "诉讼", "问询", "处罚", "同业", "分业务", "归因"))
+            )
+            if is_rag_only:
+                continue
+            mentions_peer_or_unannounced = any(
+                k in text for k in ("同业", "横向", "未公告", "尚未公告", "可持续性", "2026年全年分红", "2027")
+            )
+            if (has_valhist or has_quote_yield) and role in ("financial", "risk") and not mentions_peer_or_unannounced:
+                if any(k in text for k in ("PE/PB", "5年历史", "历史双分位", "股息率")):
+                    continue
+            if has_dividend and role in ("financial", "risk") and not mentions_peer_or_unannounced:
+                if any(k in text for k in ("分红方案", "分红率", "历年分红")):
+                    continue
+            if has_fundamentals and role == "risk":
+                if ("扣非净利" in text or "经营现金流" in text) and not any(
+                    k in text for k in ("偿付能力", "不良率", "拨备", "房地产", "减值", "监管", "处罚", "问询", "诉讼")
+                ):
+                    continue
+            seen.add(text)
+            remaining.append(text)
+            if len(remaining) >= 4:
+                return remaining
+    return remaining
+
+
+def _financial_conflicts(ledger: EvidenceLedger) -> list[dict[str, Any]]:
+    """Run period-conflict detection only on items with real reporting periods."""
+    candidates = [{
+        "chunk_uid": item.chunk_uid,
+        "content": item.content,
+        "as_of": item.as_of,
+    } for item in ledger.ordered() if item.source_type in ("FUNDAMENTALS", "RAG")]
+    return detect_conflicts(candidates)
+
+
 def _trim_dangling_citation(text: str) -> str:
     """Strip an incomplete trailing '[uid' fragment if output hit a token ceiling mid-tag."""
     if not text:
         return text
     return re.sub(r"\[[A-Za-z0-9_.:\-]*$", "", text).rstrip()
+
+
+_UID_LIKE_RE = re.compile(
+    r"^(?:(?:[a-z_]+:[A-Za-z0-9_.:\-]+)|(?:c-[A-Za-z0-9_.:\-]+)|(?:demo-[A-Za-z0-9_.:\-]+)|(?:[a-f0-9]{12,}(?:-p\d+-[ct]\d+)?)|(?:\S+-p\d+-[ct]\d+))$"
+)
+_FULLWIDTH_UID_RE = re.compile(r"【\s*([A-Za-z0-9_.:\-]+)\s*】")
+_MULTI_UID_BRACKET_RE = re.compile(r"\[([^\[\]]+[,;，；][^\[\]]+)\]")
+_SINGLE_BRACKET_RE = re.compile(r"\[([A-Za-z0-9_.:\-]+)\]")
+
+
+def _normalize_and_audit_citations(text: str, ledger_uids: set[str]) -> tuple[str, int, int]:
+    """Normalize minor citation formatting quirks and strip fabricated UID tags.
+
+    Normal domain brackets such as ``[601318]``, ``[2318.HK]``, ``[PE]`` or ``[1]`` are
+    left untouched and never counted as invalid evidence citations.
+    """
+    normalized = _FULLWIDTH_UID_RE.sub(
+        lambda m: f"[{m.group(1)}]" if m.group(1) in ledger_uids else m.group(0),
+        text,
+    )
+
+    def _split_multi(match: re.Match[str]) -> str:
+        parts = [p.strip() for p in re.split(r"[,;，；]+", match.group(1)) if p.strip()]
+        if parts and all(part in ledger_uids for part in parts):
+            return " ".join(f"[{part}]" for part in parts)
+        return match.group(0)
+
+    normalized = _MULTI_UID_BRACKET_RE.sub(_split_multi, normalized)
+
+    valid_tokens: set[str] = set()
+    invalid_tokens: set[str] = set()
+    for match in _SINGLE_BRACKET_RE.finditer(normalized):
+        token = match.group(1)
+        if token in ledger_uids:
+            valid_tokens.add(token)
+        elif _UID_LIKE_RE.match(token):
+            invalid_tokens.add(token)
+
+    if valid_tokens and invalid_tokens:
+        normalized = _SINGLE_BRACKET_RE.sub(
+            lambda m: "" if m.group(1) in invalid_tokens else m.group(0),
+            normalized,
+        )
+        # Clean up any double spaces left after stripping fake tags
+        normalized = re.sub(r"[ \t]{2,}", " ", normalized)
+
+    return normalized.strip(), len(valid_tokens), len(invalid_tokens)

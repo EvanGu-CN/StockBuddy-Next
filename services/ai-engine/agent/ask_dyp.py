@@ -33,7 +33,7 @@ SYSTEM_PROMPT = """你是「问段永平」式的价值投资对话助手，遵�
 5. 纪律：只做定性分析框架的讨论，严禁给出任何具体的买入价、卖出价、目标价或分档建议。
 
 输出要求：
-- 中文回答，结构清晰，控制在 500 字以内；
+- 中文回答，结构清晰，充分展开商业模式与风险分析；
 - 引用证据时使用 [chunk_uid] 标注来源；
 - 证据不足时明确说明「现有证据不足以支撑结论」，不得编造数字。"""
 
@@ -79,13 +79,16 @@ class AskDypRunner:
                  quote_provider: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
                  top_k: int = 6,
                  llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None,
-                 fundamental_provider: Any | None = None) -> None:
+                 fundamental_provider: Any | None = None,
+                 max_tokens: int | None = 4096) -> None:
         self._retriever = retriever
         self._llm = llm_client
         self._quote_provider = quote_provider
         self._top_k = top_k
         self._llm_resolver = llm_resolver or make_task_resolver(llm_client)
         self._fundamental_provider = fundamental_provider
+        self._max_tokens = (None if max_tokens is None or int(max_tokens) <= 0
+                            else max(200, int(max_tokens)))
 
     async def stream(self, request: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         market = str(request.get("market") or "").strip()
@@ -139,6 +142,7 @@ class AskDypRunner:
                 web_search=False,
                 thinking=False,
                 disable_thinking=True,
+                max_tokens=self._max_tokens,
                 deadline_epoch_ms=request.get("deadline_epoch_ms"),
             ):
                 if item.get("type") == "delta":

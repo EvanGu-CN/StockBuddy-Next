@@ -108,10 +108,11 @@ def parse_quote_line(line: str) -> dict[str, Any] | None:
     Field indexes follow the documented Tencent snapshot layout:
     4 prev close, 30 quote time, 31/32 change/change pct, 33/34 high/low,
     38 turnover rate, 39 PE, 43 amplitude, 44 float market cap (亿),
-    45 total market cap (亿), 46 PB.
+    45 total market cap (亿), 46 PB, 64 dividend yield (A-share),
+    47 dividend yield (HK).
 
-    The snapshot endpoint carries no dividend yield; the value is therefore
-    reported as ``None`` (never ``0``) and only the backup source may fill it.
+    When the field is absent or blank (e.g. truncated payloads), it stays ``None``
+    (never ``0``).
     """
     if "=" not in line:
         return None
@@ -142,7 +143,7 @@ def parse_quote_line(line: str) -> dict[str, Any] | None:
         "float_market_cap": _scaled(_decimal(_field(fields, 44)), _YI),
         "market_cap": _scaled(_decimal(_field(fields, 45)), _YI),
         "pb": _decimal(_field(fields, 46)),
-        "dividend_yield": None,
+        "dividend_yield": _decimal(_field(fields, 47 if symbol.startswith("hk") else 64)),
     }
 
 

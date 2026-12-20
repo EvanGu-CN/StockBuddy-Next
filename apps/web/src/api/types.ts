@@ -609,6 +609,7 @@ export interface AgentTrace {
     droppedRoles: string[]
     invalidCitations: number
     uncitedFindings: number
+    remainingGaps?: string[]
   }
   budget: {
     maxWorkers: number
@@ -881,6 +882,7 @@ export interface RevisionView {
 export interface ResearchReportDetail {
   id: number
   sourceType: ResearchSourceType
+  methodType?: string | null
   title: string
   summary: string | null
   market: Market
@@ -891,6 +893,7 @@ export interface ResearchReportDetail {
   contentMd: string
   sanitizedHtml: string
   citationsJson: string | null
+  agentTraceJson?: string | null
   revisions: RevisionView[]
   createdAt: string
 }
@@ -1009,9 +1012,9 @@ export interface DiscoveryView {
   suggestions: string[]
 }
 
-/** N-03 阅读页把研报正文按「观察 → 指标 → 趋势 → 来源」重排后的分段。 */
+/** 阅读页拆分后的研报章节（保留原始二级标题顺序与名称）。 */
 export interface ReportSection {
-  key: 'observation' | 'metrics' | 'trend' | 'sources' | 'other'
+  key: string
   title: string
   body: string
 }

@@ -23,14 +23,17 @@ SYSTEM_PROMPT = """你是严谨的持仓风险体检助手。只根据给定的�
 3. 严禁给出任何买入价、卖出价、目标价或分档建议；
 4. 严禁输出英文内部字段名（如 focusNote、totalAssets 等）；若未指定重点关注项，直接围绕组合整体结构解读，不要提及“未提供重点关注”；
 5. 真正缺失的数据才明确说“数据缺失”，不得猜测或补零；
-6. 用中文输出 260 字以内的要点。"""
+6. 用中文输出结构清晰、论据充分的分析要点。"""
 
 
 class HoldingHealthRunner:
     def __init__(self, llm_client: Any | None = None,
-                 llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None) -> None:
+                 llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None,
+                 *, max_tokens: int | None = 2048) -> None:
         self._llm = llm_client
         self._llm_resolver = llm_resolver or make_task_resolver(llm_client)
+        self._max_tokens = (None if max_tokens is None or int(max_tokens) <= 0
+                            else max(200, int(max_tokens)))
 
     async def run(self, task: dict[str, Any],
                   emit: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> dict[str, Any]:
@@ -284,12 +287,12 @@ class HoldingHealthRunner:
             facts["用户重点关注"] = cleaned_focus
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"持仓分析事实：{facts}\n请给出 260 字以内的要点。"},
+            {"role": "user", "content": f"持仓分析事实：{facts}\n请给出结构清晰、论据充分的分析要点。"},
         ]
         try:
             response = await llm.chat(messages, streaming=False, web_search=False,
                                       thinking=False, disable_thinking=True,
-                                      max_tokens=600,
+                                      max_tokens=self._max_tokens,
                                       deadline_epoch_ms=deadline_epoch_ms)
         except LLMError:
             return None, usage

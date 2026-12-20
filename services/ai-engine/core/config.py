@@ -19,6 +19,12 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _opt_max_tokens(name: str, default: int) -> int | None:
+    """Parse max output token cap from env; ``<= 0`` means omit cap (model default)."""
+    value = _int(name, default)
+    return None if value <= 0 else value
+
+
 def _csv(name: str, default: str) -> tuple[str, ...]:
     raw = os.getenv(name, default)
     return tuple(item.strip().lower() for item in raw.split(",") if item.strip())
@@ -54,6 +60,18 @@ class Settings:
     llm_api_base: str
     llm_api_key: str
     llm_model: str
+    llm_http_timeout_seconds: float
+    llm_report_max_tokens: int | None
+    llm_worker_max_tokens: int | None
+    multi_agent_max_rounds: int
+    multi_agent_max_tool_calls: int
+    multi_agent_tool_timeout_seconds: float
+    multi_agent_worker_token_budget: int
+    multi_agent_overall_timeout_seconds: float
+    llm_valuation_stage1_max_tokens: int | None
+    llm_valuation_stage2_max_tokens: int | None
+    llm_holding_health_max_tokens: int | None
+    llm_ask_max_tokens: int | None
     tavily_api_key: str
     tavily_topic: str
     evidence_tool_max_rounds: int
@@ -103,12 +121,25 @@ def _build() -> Settings:
         llm_api_base=os.getenv("LLM_API_BASE", "https://api.deepseek.com/v1"),
         llm_api_key=os.getenv("LLM_API_KEY", ""),
         llm_model=os.getenv("LLM_MODEL", "deepseek-chat"),
+        llm_http_timeout_seconds=_float("LLM_HTTP_TIMEOUT_SECONDS", 150.0),
+        # 输出上限均支持环境变量覆盖；设为 0 或负数表示不传 max_tokens（不限制输出长度）
+        llm_report_max_tokens=_opt_max_tokens("LLM_REPORT_MAX_TOKENS", 8192),
+        llm_worker_max_tokens=_opt_max_tokens("LLM_WORKER_MAX_TOKENS", 4096),
+        multi_agent_max_rounds=max(1, _int("MULTI_AGENT_MAX_ROUNDS", 3)),
+        multi_agent_max_tool_calls=max(1, _int("MULTI_AGENT_MAX_TOOL_CALLS", 5)),
+        multi_agent_tool_timeout_seconds=_float("MULTI_AGENT_TOOL_TIMEOUT_SECONDS", 15.0),
+        multi_agent_worker_token_budget=max(0, _int("MULTI_AGENT_WORKER_TOKEN_BUDGET", 24000)),
+        multi_agent_overall_timeout_seconds=_float("MULTI_AGENT_OVERALL_TIMEOUT_SECONDS", 180.0),
+        llm_valuation_stage1_max_tokens=_opt_max_tokens("LLM_VALUATION_STAGE1_MAX_TOKENS", 4096),
+        llm_valuation_stage2_max_tokens=_opt_max_tokens("LLM_VALUATION_STAGE2_MAX_TOKENS", 2048),
+        llm_holding_health_max_tokens=_opt_max_tokens("LLM_HOLDING_HEALTH_MAX_TOKENS", 2048),
+        llm_ask_max_tokens=_opt_max_tokens("LLM_ASK_MAX_TOKENS", 4096),
         tavily_api_key=os.getenv("TAVILY_API_KEY", ""),
         tavily_topic=os.getenv("TAVILY_TOPIC", "finance"),
         # O-01 有界 tool loop：轮数 / 调用数 / token 预算 / 单工具与整包超时
         evidence_tool_max_rounds=_int("EVIDENCE_TOOL_MAX_ROUNDS", 3),
         evidence_tool_max_calls=_int("EVIDENCE_TOOL_MAX_CALLS", 8),
-        evidence_tool_token_budget=_int("EVIDENCE_TOOL_TOKEN_BUDGET", 6000),
+        evidence_tool_token_budget=max(0, _int("EVIDENCE_TOOL_TOKEN_BUDGET", 16000)),
         evidence_tool_per_timeout=_float("EVIDENCE_TOOL_PER_TIMEOUT", 8.0),
         evidence_tool_total_timeout=_float("EVIDENCE_TOOL_TOTAL_TIMEOUT", 25.0),
         # fetch_url 域名白名单：默认只放开公开财经/公告站点，空值表示全部拒绝

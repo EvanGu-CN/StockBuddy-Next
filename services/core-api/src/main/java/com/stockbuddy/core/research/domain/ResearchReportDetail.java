@@ -6,6 +6,7 @@ import java.util.List;
 public record ResearchReportDetail(
         Long id,
         String sourceType,
+        String methodType,
         String title,
         String summary,
         String market,
@@ -16,6 +17,7 @@ public record ResearchReportDetail(
         String contentMd,
         String sanitizedHtml,
         String citationsJson,
+        String agentTraceJson,
         List<RevisionView> revisions,
         LocalDateTime createdAt
 ) {

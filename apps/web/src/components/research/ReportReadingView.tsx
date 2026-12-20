@@ -23,8 +23,8 @@ export default function ReportReadingView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-        <span className="pill bg-surface text-fg-muted">阅读顺序</span>
-        <span>观察 → 指标 → 趋势 → 来源（按结构化段落展示，不改写原文内容）</span>
+        <span className="pill bg-surface text-fg-muted">结构化阅读</span>
+        <span>保留原始章节与可点击引用溯源（不改写原文内容）</span>
       </div>
 
       {sections.map((section) => (

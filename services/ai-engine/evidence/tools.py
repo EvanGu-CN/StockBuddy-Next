@@ -19,8 +19,13 @@ from urllib.parse import urlsplit
 import httpx
 
 from evidence.bundle import TRUST_EXTERNAL, EvidenceItem, dedupe_url, stable_uid
-from evidence.providers import (FundamentalEvidenceProvider, RagEvidenceProvider,
-                                TavilySearchProvider)
+from evidence.providers import (AnnouncementEvidenceProvider,
+                                DividendEvidenceProvider,
+                                FundamentalEvidenceProvider,
+                                QuoteEvidenceProvider,
+                                RagEvidenceProvider,
+                                TavilySearchProvider,
+                                ValuationHistoryEvidenceProvider)
 
 SHANGHAI = timezone(timedelta(hours=8))
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StockBuddy-Next"
@@ -95,6 +100,46 @@ def tool_specs() -> list[dict[str, Any]]:
     ]
 
 
+_EXTRA_TOOL_SPECS: dict[str, dict[str, Any]] = {
+    "quote_snapshot": {
+        "type": "function",
+        "function": {
+            "name": "quote_snapshot",
+            "description": "读取该标的实时行情与估值倍数快照（现价、涨跌幅、PE、PB、股息率、总市值）。"
+                           "不需要参数，估值分析优先调用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    "valuation_history": {
+        "type": "function",
+        "function": {
+            "name": "valuation_history",
+            "description": "读取该标的近 5 年历史 PE(TTM)/PB(MRQ) 区间、中位数与当前历史分位点（A 股支持）。"
+                           "不需要参数，判断估值高低优先调用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    "announcements": {
+        "type": "function",
+        "function": {
+            "name": "announcements",
+            "description": "读取该标的近期官方公司公告列表（日期、标题、原文链接）。"
+                           "不需要参数，风险与公司治理分析优先调用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    "dividend_history": {
+        "type": "function",
+        "function": {
+            "name": "dividend_history",
+            "description": "读取该标的历年官方现金分红方案、除息日、每股税前分红合计与年度现金分红率（A 股支持）。"
+                           "不需要参数，股息安全边际与盈利质量分析优先调用。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+}
+
+
 def _visible_text(body: str) -> str:
     text = _SCRIPT_RE.sub(" ", body or "")
     text = _TAG_RE.sub(" ", text)
@@ -108,9 +153,17 @@ class EvidenceToolbox:
                  tavily_provider: TavilySearchProvider | None = None,
                  http_get: Callable[[str], Awaitable[str]] | None = None,
                  fetch_domains: Sequence[str] = (), fetch_max_chars: int = 2400,
-                 max_web_results: int = 4, max_rag_top_k: int = 6) -> None:
+                 max_web_results: int = 4, max_rag_top_k: int = 6,
+                 quote_provider: Any = None,
+                 valuation_history_provider: Any = None,
+                 announcement_provider: Any = None,
+                 dividend_provider: Any = None) -> None:
         self._retriever = retriever
         self._fundamental = fundamental_provider
+        self._quote = quote_provider
+        self._valuation_history = valuation_history_provider
+        self._announcement = announcement_provider
+        self._dividend = dividend_provider
         self._tavily = tavily_provider
         self._http_get = http_get
         self._domains = tuple(str(item or "").strip().lower().lstrip(".")
@@ -120,7 +173,16 @@ class EvidenceToolbox:
         self._max_rag_top_k = max(1, min(int(max_rag_top_k), 8))
 
     def specs(self) -> list[dict[str, Any]]:
-        return tool_specs()
+        specs = tool_specs()
+        if self._quote is not None:
+            specs.append(_EXTRA_TOOL_SPECS["quote_snapshot"])
+        if self._valuation_history is not None:
+            specs.append(_EXTRA_TOOL_SPECS["valuation_history"])
+        if self._announcement is not None:
+            specs.append(_EXTRA_TOOL_SPECS["announcements"])
+        if self._dividend is not None:
+            specs.append(_EXTRA_TOOL_SPECS["dividend_history"])
+        return specs
 
     async def dispatch(self, name: str, task: dict[str, Any],
                        args: dict[str, Any]) -> tuple[list[EvidenceItem], dict[str, Any]]:
@@ -130,6 +192,14 @@ class EvidenceToolbox:
             return await self._web_search(task, args)
         if name == "financial_snapshot":
             return await self._financial_snapshot(task, args)
+        if name == "quote_snapshot":
+            return await self._quote_snapshot(task, args)
+        if name == "valuation_history":
+            return await self._valuation_history_lookup(task, args)
+        if name == "announcements":
+            return await self._announcements(task, args)
+        if name == "dividend_history":
+            return await self._dividend_history(task, args)
         if name == "fetch_url":
             return await self._fetch_url(task, args)
         raise ToolError(f"unknown tool: {name or '(empty)'}")
@@ -166,7 +236,37 @@ class EvidenceToolbox:
         return items, detail
 
     async def _financial_snapshot(self, task: dict[str, Any], args: dict[str, Any]):
-        provider = FundamentalEvidenceProvider(self._fundamental, limit=4)
+        provider = FundamentalEvidenceProvider(self._fundamental, limit=8)
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _quote_snapshot(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._quote is None:
+            return [], {"skipped": "no_quote_provider"}
+        provider = QuoteEvidenceProvider(self._quote)
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _valuation_history_lookup(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._valuation_history is None:
+            return [], {"skipped": "no_valuation_history_provider"}
+        provider = ValuationHistoryEvidenceProvider(self._valuation_history, years=5)
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _announcements(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._announcement is None:
+            return [], {"skipped": "no_announcement_provider"}
+        provider = (self._announcement if hasattr(self._announcement, "gather")
+                    else AnnouncementEvidenceProvider(limit=10))
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _dividend_history(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._dividend is None:
+            return [], {"skipped": "no_dividend_provider"}
+        provider = (self._dividend if hasattr(self._dividend, "gather")
+                    else DividendEvidenceProvider(limit=8))
         outcome = await provider.gather(task)
         return list(outcome.items), dict(outcome.detail or {})
 

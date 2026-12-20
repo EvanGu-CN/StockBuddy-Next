@@ -102,9 +102,16 @@ public class ResearchEventProcessor {
         ResearchReport report = new ResearchReport();
         report.setUserId(item.getUserId());
         report.setBatchId(item.getBatchId());
-        report.setMethodType(root.path("methodType").asText("COMPANY_DEEP"));
+        String methodType = root.path("methodType").asText("COMPANY_DEEP");
+        report.setMethodType(methodType);
+        report.setSourceType("DEEP_RESEARCH");
         report.setMarket(item.getMarket());
         report.setSecid(item.getSecid());
+        String stockName = root.path("stockName").asText("");
+        if (stockName.isBlank()) {
+            stockName = item.getStockName() == null ? item.getSecid() : item.getStockName();
+        }
+        report.setTitle(truncate(stockName + " " + methodLabel(methodType), 240));
         String question = root.path("question").asText("");
         report.setQuestionText(question.isBlank() ? null : truncate(question, 498));
         report.setToolStepsUsed(root.path("toolStepsUsed").asInt(0));
@@ -117,9 +124,51 @@ public class ResearchEventProcessor {
                 .setScale(2, RoundingMode.HALF_UP));
         report.setNumericMismatch(root.path("numericMismatch").asInt(0));
         String markdown = root.path("reportMarkdown").asText("");
+        report.setSummary(extractSummary(markdown, question));
         report.setReportMarkdown(markdown);
         report.setSanitizedHtml(sanitizer.sanitize(markdown));
         return report;
+    }
+
+    private String methodLabel(String methodType) {
+        return switch (methodType == null ? "" : methodType) {
+            case "TEAM_MULTI_AGENT" -> "多角色协作深度研报（3+1）";
+            case "TEAM_FOUR_VIEW" -> "四视角投研报告";
+            case "ASK_DYP" -> "问段永平研究纪要";
+            default -> "深度投研报告";
+        };
+    }
+
+    private String extractSummary(String markdown, String fallbackQuestion) {
+        if (markdown != null && !markdown.isBlank()) {
+            StringBuilder sb = new StringBuilder();
+            for (String rawLine : markdown.split("\\r?\\n")) {
+                String line = rawLine.trim();
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith(">")
+                        || line.startsWith("**研究问题**")) {
+                    continue;
+                }
+                String clean = line.replaceAll("^[-*]\\s+", "")
+                        .replaceAll("\\*\\*([^*]+)\\*\\*", "$1")
+                        .replaceAll("\\s+", " ")
+                        .trim();
+                if (clean.isEmpty()) {
+                    continue;
+                }
+                if (!sb.isEmpty()) {
+                    sb.append(' ');
+                }
+                sb.append(clean);
+                if (sb.length() >= 180) {
+                    break;
+                }
+            }
+            if (!sb.isEmpty()) {
+                return truncate(sb.toString(), 200);
+            }
+        }
+        return (fallbackQuestion == null || fallbackQuestion.isBlank())
+                ? null : truncate(fallbackQuestion.trim(), 200);
     }
 
     private void markItem(AiTaskItem item, String status, String errorCode, Long resultId, JsonNode root) {

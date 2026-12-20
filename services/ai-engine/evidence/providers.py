@@ -10,6 +10,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlencode, urlparse
 
@@ -139,18 +140,50 @@ class FundamentalEvidenceProvider(EvidenceProvider):
     timeout_seconds = 5.0
 
     _FIELDS = (
-        ("revenue", "营业收入(元)"),
-        ("netProfit", "归母净利润(元)"),
+        ("revenue", "营业收入"),
+        ("netProfit", "归母净利润"),
+        ("deductNetProfit", "扣非归母净利润"),
         ("roe", "ROE(%)"),
         ("eps", "EPS(元)"),
         ("bvps", "每股净资产(元)"),
+        ("grossMargin", "毛利率(%)"),
+        ("netMargin", "净利率(%)"),
+        ("ocfPerShare", "每股经营现金流(元)"),
+        ("ocfPerShareYoy", "经营现金流同比(%)"),
+        ("ocfToNetProfit", "经营现金流/净利"),
+        ("debtRatio", "资产负债率(%)"),
+        ("taxRate", "实际税率(%)"),
         ("revenueYoy", "营收同比(%)"),
         ("profitYoy", "净利同比(%)"),
+        ("deductProfitYoy", "扣非同比(%)"),
+        ("qRevenueYoy", "单季营收同比(%)"),
+        ("qProfitYoy", "单季净利同比(%)"),
+        ("qProfitQoq", "单季净利环比(%)"),
+        ("nbvLife", "寿险新业务价值"),
+        ("nbvRate", "新业务价值率(%)"),
+        ("earnedPremium", "已赚保费"),
+        ("netRoi", "净投资收益率(%)"),
     )
+    _YUAN_FIELDS = frozenset({"revenue", "netProfit", "deductNetProfit", "nbvLife", "earnedPremium"})
 
     def __init__(self, provider: Any, limit: int = 4) -> None:
         self._provider = provider
         self._limit = max(1, limit)
+
+    @classmethod
+    def _format_metric(cls, key: str, value: Any) -> str:
+        raw = str(value).strip()
+        if key in cls._YUAN_FIELDS:
+            try:
+                yi = (Decimal(raw) / Decimal("100000000")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP)
+                return f"{yi}亿元"
+            except (InvalidOperation, ValueError):
+                return f"{raw}元"
+        try:
+            return str(Decimal(raw).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        except (InvalidOperation, ValueError):
+            return raw
 
     async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
         if self._provider is None:
@@ -170,8 +203,11 @@ class FundamentalEvidenceProvider(EvidenceProvider):
 
         lines = []
         for row in rows[:self._limit]:
-            metrics = "，".join(f"{label}={row[key]}" for key, label in self._FIELDS
-                               if row.get(key) not in (None, ""))
+            metrics = "，".join(
+                f"{label}={self._format_metric(key, row[key])}"
+                for key, label in self._FIELDS
+                if row.get(key) not in (None, "")
+            )
             if metrics:
                 lines.append(f"{row.get('reportDate')}({row.get('reportType')})：{metrics}")
         if not lines:
@@ -242,6 +278,235 @@ class QuoteEvidenceProvider(EvidenceProvider):
             as_of=as_of,
         )
         return EvidenceOutcome([item], {"hits": 1, "source": snap.get("source")})
+
+
+def _positive_decimal(raw: Any) -> Decimal | None:
+    if raw in (None, "", "-", "--"):
+        return None
+    try:
+        val = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _decimal_stats(values: list[Decimal]) -> dict[str, Decimal] | None:
+    if not values:
+        return None
+    latest = values[0]
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    median = ordered[mid] if n % 2 == 1 else (ordered[mid - 1] + ordered[mid]) / Decimal(2)
+    le_count = sum(1 for v in ordered if v <= latest)
+    pct = (Decimal(le_count) * Decimal(100) / Decimal(n)).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return {
+        "count": Decimal(n),
+        "latest": latest.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        "min": ordered[0].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        "median": median.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        "max": ordered[-1].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
+        "percentile": pct,
+    }
+
+
+class ValuationHistoryEvidenceProvider(EvidenceProvider):
+    """5-year A-share daily PE(TTM)/PB(MRQ) range, median and percentile summary."""
+
+    name = "valuation_history"
+    timeout_seconds = 5.0
+
+    def __init__(self, provider: Any, years: int = 5) -> None:
+        self._provider = provider
+        self._years = max(1, min(int(years or 5), 10))
+
+    async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
+        if self._provider is None:
+            return EvidenceOutcome([], {"skipped": "no_valuation_history_provider"})
+        market, secid, name = _scope(task)
+        if not market or not secid:
+            return EvidenceOutcome([], {"error": "missing_scope"})
+        if market != MARKET_A_SHARE:
+            return EvidenceOutcome([], {"skipped": "valuation_history_unavailable"})
+        try:
+            payload = await self._provider.fetch(market, secid, years=self._years)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("valuation history lookup failed: %s", exc)
+            return EvidenceOutcome([], {"error": f"{type(exc).__name__}"})
+
+        rows = [row for row in (payload or {}).get("items") or [] if isinstance(row, dict)]
+        if not rows:
+            return EvidenceOutcome(
+                [], {"skipped": str((payload or {}).get("error") or "valuation_history_unavailable")})
+
+        # Provider sorts newest-first; ensure deterministic order
+        rows.sort(key=lambda row: _text(row.get("tradeDate")), reverse=True)
+        latest_date = _text(rows[0].get("tradeDate"))
+        oldest_date = _text(rows[-1].get("tradeDate"))
+
+        pe_values = [v for row in rows if (v := _positive_decimal(row.get("peTtm"))) is not None]
+        pb_values = [
+            v for row in rows
+            if (v := _positive_decimal(row.get("pb") if row.get("pb") is not None else row.get("pbMrq"))) is not None
+        ]
+        pe_stats = _decimal_stats(pe_values)
+        pb_stats = _decimal_stats(pb_values)
+        if pe_stats is None and pb_stats is None:
+            return EvidenceOutcome([], {"skipped": "valuation_history_empty"})
+
+        parts = [f"样本区间 {oldest_date} 至 {latest_date}（共 {len(rows)} 个交易日）"]
+        if pe_stats is not None:
+            parts.append(
+                f"PE(TTM)：当前 {pe_stats['latest']} 倍，近{self._years}年区间 "
+                f"{pe_stats['min']}~{pe_stats['max']} 倍，中位数 {pe_stats['median']} 倍，"
+                f"历史分位 {pe_stats['percentile']}%（样本 {int(pe_stats['count'])} 日）"
+            )
+        if pb_stats is not None:
+            parts.append(
+                f"PB(MRQ)：当前 {pb_stats['latest']} 倍，近{self._years}年区间 "
+                f"{pb_stats['min']}~{pb_stats['max']} 倍，中位数 {pb_stats['median']} 倍，"
+                f"历史分位 {pb_stats['percentile']}%（样本 {int(pb_stats['count'])} 日）"
+            )
+
+        item = EvidenceItem(
+            chunk_uid=stable_uid("valhist", market, secid, latest_date),
+            source_type="VALUATION_HISTORY",
+            trust_level=TRUST_FILED,
+            title=f"{name or secid} 近{self._years}年历史估值分位（截至 {latest_date}）",
+            content="；".join(parts) + "（基于东财日频估值序列确定性复算）",
+            market=market,
+            secid=secid,
+            as_of=latest_date or None,
+        )
+        return EvidenceOutcome([item], {"hits": 1, "samples": len(rows), "asOf": latest_date})
+
+
+DIVIDEND_HOST = "datacenter-web.eastmoney.com"
+DIVIDEND_ENDPOINT = f"https://{DIVIDEND_HOST}/api/data/v1/get"
+
+
+class DividendEvidenceProvider(EvidenceProvider):
+    """Eastmoney official cash dividend history & annual payout ratio for A-shares."""
+
+    name = "dividend"
+    timeout_seconds = 5.0
+
+    def __init__(self, http_get: Callable[[str], Awaitable[str]] | None = None,
+                 timeout_seconds: float = 5.0, limit: int = 8) -> None:
+        self.http_get = http_get
+        self.timeout_seconds = timeout_seconds
+        self._limit = max(1, min(int(limit), 12))
+
+    async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
+        market, secid, name = _scope(task)
+        if not market or not secid:
+            return EvidenceOutcome([], {"error": "missing_scope"})
+        if market != MARKET_A_SHARE:
+            return EvidenceOutcome([], {"skipped": "unsupported_market"})
+        code = secid.split(".", 1)[-1]
+        if not code:
+            return EvidenceOutcome([], {"error": "missing_secid"})
+
+        url = DIVIDEND_ENDPOINT + "?" + urlencode({
+            "reportName": "RPT_SHAREBONUS_DET",
+            "columns": "SECURITY_CODE,REPORT_DATE,IMPL_PLAN_PROFILE,PRETAX_BONUS_RMB,"
+                       "EX_DIVIDEND_DATE,PLAN_NOTICE_DATE,ASSIGN_PROGRESS,BASIC_EPS",
+            "filter": f'(SECURITY_CODE="{code}")',
+            "pageNumber": "1",
+            "pageSize": str(self._limit),
+            "sortColumns": "REPORT_DATE",
+            "sortTypes": "-1",
+            "source": "WEB",
+            "client": "WEB",
+        })
+        try:
+            text = await self._get(url)
+            rows = ((json.loads(text).get("result") or {}).get("data")) or []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("dividend evidence lookup failed: %s", exc)
+            return EvidenceOutcome([], {"error": f"{type(exc).__name__}"})
+
+        if not isinstance(rows, list) or not rows:
+            return EvidenceOutcome([], {"skipped": "dividend_empty"})
+
+        plan_lines: list[str] = []
+        annual_dps: dict[str, Decimal] = {}
+        annual_eps: dict[str, Decimal] = {}
+        latest_date = ""
+        for row in rows[:self._limit]:
+            if not isinstance(row, dict):
+                continue
+            report_date = _text(row.get("REPORT_DATE"))[:10]
+            if not report_date:
+                continue
+            if not latest_date or report_date > latest_date:
+                latest_date = report_date
+            year = report_date[:4]
+            profile = _text(row.get("IMPL_PLAN_PROFILE")) or "无现金分红说明"
+            progress = _text(row.get("ASSIGN_PROGRESS"))
+            ex_date = _text(row.get("EX_DIVIDEND_DATE"))[:10]
+            notice_date = _text(row.get("PLAN_NOTICE_DATE"))[:10]
+            meta = " / ".join(p for p in (
+                progress,
+                f"除息日={ex_date}" if ex_date else "",
+                f"公告日={notice_date}" if notice_date else "",
+            ) if p)
+            plan_lines.append(f"{report_date}：{profile}" + (f"（{meta}）" if meta else ""))
+
+            per_10 = _positive_decimal(row.get("PRETAX_BONUS_RMB"))
+            if per_10 is not None:
+                dps = per_10 / Decimal(10)
+                annual_dps[year] = annual_dps.get(year, Decimal(0)) + dps
+            if report_date.endswith("-12-31"):
+                eps = _positive_decimal(row.get("BASIC_EPS"))
+                if eps is not None:
+                    annual_eps[year] = eps
+
+        if not plan_lines:
+            return EvidenceOutcome([], {"skipped": "dividend_empty"})
+
+        summary_parts: list[str] = []
+        for year in sorted(annual_dps, reverse=True)[:2]:
+            dps_rounded = annual_dps[year].quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP).normalize()
+            dps_text = f"{year}年度每股税前分红合计 {format(dps_rounded, 'f')} 元"
+            if year in annual_eps and annual_eps[year] > 0:
+                payout = (annual_dps[year] * Decimal(100) / annual_eps[year]).quantize(
+                    Decimal("0.1"), rounding=ROUND_HALF_UP)
+                dps_text += f"（年报基本EPS={annual_eps[year].quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}元，现金分红率约 {payout}%）"
+            summary_parts.append(dps_text)
+
+        content = (
+            ("；".join(summary_parts) + "。" if summary_parts else "")
+            + "历期分红明细：" + "；".join(plan_lines)
+            + "（基于东财官方分红送转数据确定性计算，年度分红率=该报告年度已公告现金分红每股合计/年报基本EPS）"
+        )
+        item = EvidenceItem(
+            chunk_uid=stable_uid("div", market, secid, latest_date or "latest"),
+            source_type="DIVIDEND",
+            trust_level=TRUST_FILED,
+            title=f"{name or code} 现金分红方案与年度分红率（最新 {latest_date}）",
+            content=content,
+            market=market,
+            secid=secid,
+            url=f"https://data.eastmoney.com/yjfp/detail/{code}.html",
+            as_of=latest_date or None,
+        )
+        return EvidenceOutcome([item], {"hits": 1, "records": len(plan_lines), "asOf": latest_date})
+
+    async def _get(self, url: str) -> str:
+        host = urlparse(url).hostname or ""
+        if host != DIVIDEND_HOST:
+            raise ValueError(f"dividend host not allowed: {host}")
+        if self.http_get is not None:
+            return await self.http_get(url)
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            response = await client.get(url, headers={
+                "User-Agent": USER_AGENT,
+                "Referer": "https://data.eastmoney.com/",
+            })
+            response.raise_for_status()
+            return response.text
 
 
 class AnnouncementEvidenceProvider(EvidenceProvider):

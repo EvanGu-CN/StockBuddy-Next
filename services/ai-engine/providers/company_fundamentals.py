@@ -174,6 +174,22 @@ def parse_a_share_payload(text: str) -> list[dict[str, Any]]:
             "bvps": _num(row.get("BPS")),
             "revenueYoy": _num(row.get("TOTALOPERATEREVETZ")),
             "profitYoy": _num(row.get("PARENTNETPROFITTZ")),
+            "deductNetProfit": _num(row.get("KCFJCXSYJLR")),
+            "deductProfitYoy": _num(row.get("KCFJCXSYJLRTZ")),
+            "grossMargin": _num(row.get("XSMLL")),
+            "netMargin": _num(row.get("XSJLL")),
+            "ocfPerShare": _num(row.get("MGJYXJJE")),
+            "ocfPerShareYoy": _num(row.get("MGJYXJJETZ")),
+            "ocfToNetProfit": _num(row.get("NCO_NETPROFIT")),
+            "debtRatio": _num(row.get("ZCFZL")),
+            "taxRate": _num(row.get("TAXRATE")),
+            "qRevenueYoy": _num(row.get("DJD_TOI_YOY")),
+            "qProfitYoy": _num(row.get("DJD_DPNP_YOY")),
+            "qProfitQoq": _num(row.get("DJD_DPNP_QOQ")),
+            "nbvLife": _num(row.get("NBV_LIFE")),
+            "nbvRate": _num(row.get("NBV_RATE")),
+            "earnedPremium": _num(row.get("EARNED_PREMIUM")),
+            "netRoi": _num(row.get("NET_ROI")),
         })
     return _sorted(items)
 

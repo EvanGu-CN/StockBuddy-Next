@@ -187,9 +187,12 @@ async def test_tool_budget_exhaustion_still_allows_a_no_tool_synthesis_turn():
 
 def test_multi_agent_default_budgets_support_deeper_tool_research():
     runner = MultiAgentResearchRunner(_FakeLLM(), _FakeToolbox())
-    assert runner._max_tool_calls == 3
-    assert runner._token_budget_per_worker == 4200
-    assert runner._overall_timeout == 60.0
+    assert runner._max_rounds == 3
+    assert runner._max_tool_calls == 5
+    assert runner._token_budget_per_worker == 24000
+    assert runner._overall_timeout == 180.0
+    assert runner._moderator_max_tokens == 8192
+    assert runner._max_tokens_per_round == 4096
 
 
 async def test_all_workers_fail_gives_evidence_insufficient():
@@ -248,3 +251,397 @@ async def test_moderator_uses_expanded_token_budget_and_trims_dangling_citation(
     assert captured_max_tokens and captured_max_tokens[0] >= 2000
     assert not result["reportMarkdown"].split("## 证据与引用")[0].rstrip().endswith("[c-val")
     assert result["agentTrace"]["arbitration"]["invalidCitations"] == 0
+
+
+async def test_moderator_handles_domain_brackets_and_multi_uid_tags_without_fallback():
+    class _DomainBracketModeratorLLM(_FakeLLM):
+        async def chat(self, messages, *, tools=None, **kwargs):
+            if tools is None and "仲裁" in messages[0]["content"]:
+                return LLMResponse(
+                    content="## 核心结论与投资画像\n中国平安 [601318] 与 H 股 [2318.HK] 估值分开看 [c-fin, c-val]。\n\n"
+                            "## 财务表现与盈利质量\n营业收入 800 亿元 【c-fin】。\n",
+                    prompt_tokens=50, completion_tokens=60, model="stub-mod",
+                )
+            return await super().chat(messages, tools=tools, **kwargs)
+
+    result = await MultiAgentResearchRunner(_DomainBracketModeratorLLM(), _FakeToolbox()).run(_task())
+    moderator = next(r for r in result["agentTrace"]["roles"] if r["role"] == "moderator")
+
+    assert moderator["status"] == "OK"
+    assert not moderator.get("fallback")
+    assert result["agentTrace"]["arbitration"]["invalidCitations"] == 0
+    assert "[c-fin] [c-val]" in result["reportMarkdown"]
+    assert "[c-fin]" in result["reportMarkdown"]
+    assert "[601318]" in result["reportMarkdown"]
+    assert "[2318.HK]" in result["reportMarkdown"]
+
+
+async def test_moderator_strips_only_fabricated_uid_when_valid_citations_exist():
+    class _OneBadTagModeratorLLM(_FakeLLM):
+        async def chat(self, messages, *, tools=None, **kwargs):
+            if tools is None and "仲裁" in messages[0]["content"]:
+                return LLMResponse(
+                    content="## 核心结论与投资画像\n营业收入 800 亿元 [c-fin]，"
+                            "另见虚假标签 [web:deadbeef1234]。",
+                    prompt_tokens=50, completion_tokens=60, model="stub-mod",
+                )
+            return await super().chat(messages, tools=tools, **kwargs)
+
+    result = await MultiAgentResearchRunner(_OneBadTagModeratorLLM(), _FakeToolbox()).run(_task())
+    moderator = next(r for r in result["agentTrace"]["roles"] if r["role"] == "moderator")
+
+    assert moderator["status"] == "OK"
+    assert not moderator.get("fallback")
+    assert result["agentTrace"]["arbitration"]["invalidCitations"] == 1
+    assert "[c-fin]" in result["reportMarkdown"]
+    assert "deadbeef1234" not in result["reportMarkdown"]
+
+
+async def test_worker_short_circuits_repeat_empty_rag_search():
+    class _EmptyRagToolbox(_FakeToolbox):
+        def __init__(self):
+            self.rag_calls = 0
+
+        async def dispatch(self, name, task, args):
+            if name == "rag_search":
+                self.rag_calls += 1
+                return [], {"hits": 0}
+            return await super().dispatch(name, task, args)
+
+    class _RepeatRagLLM(_FakeLLM):
+        async def chat(self, messages, tools=None, **kwargs):
+            system = str(messages[0].get("content") or "")
+            if "风险 Agent" in system:
+                tool_msgs = [m for m in messages if m.get("role") == "tool"]
+                if len(tool_msgs) == 0:
+                    return LLMResponse(
+                        content="",
+                        tool_calls=[
+                            {"id": "r1", "function": {"name": "rag_search", "arguments": '{"query":"q1"}'}},
+                            {"id": "r2", "function": {"name": "rag_search", "arguments": '{"query":"q2"}'}},
+                        ],
+                        prompt_tokens=1, completion_tokens=1, model="fake",
+                    )
+                if len(tool_msgs) == 2:
+                    return LLMResponse(
+                        content="",
+                        tool_calls=[
+                            {"id": "r3", "function": {"name": "rag_search", "arguments": '{"query":"q3"}'}},
+                        ],
+                        prompt_tokens=1, completion_tokens=1, model="fake",
+                    )
+                return LLMResponse(
+                    content=json.dumps({"summary": "无内部文档", "citations": [], "gaps": ["缺 RAG"]}, ensure_ascii=False),
+                    prompt_tokens=1, completion_tokens=1, model="fake",
+                )
+            return await super().chat(messages, tools=tools, **kwargs)
+
+    toolbox = _EmptyRagToolbox()
+    result = await MultiAgentResearchRunner(_RepeatRagLLM(), toolbox).run(_task())
+    risk = next(r for r in result["agentTrace"]["roles"] if r["role"] == "risk")
+    skipped = [s for s in risk["steps"] if s["tool"] == "rag_search" and s["status"] == "SKIPPED"]
+
+    assert toolbox.rag_calls == 1
+    assert len(skipped) >= 1
+    assert skipped[0]["error"] == "rag_empty_for_entity"
+
+
+async def test_enriched_citations_preserve_metadata():
+    result = await MultiAgentResearchRunner(_FakeLLM(), _FakeToolbox()).run(_task())
+    cit_map = {c["chunk_uid"]: c for c in result["citations"]}
+    assert cit_map["c-fin"]["source_type"] == "FUNDAMENTALS"
+    assert cit_map["c-fin"]["title"] == "财报"
+    assert cit_map["c-fin"]["as_of"] == "2025-12-31"
+    assert "800 亿元" in cit_map["c-fin"]["snippet"]
+
+
+async def test_valuation_history_evidence_provider_calculates_decimal_stats():
+    from evidence.providers import ValuationHistoryEvidenceProvider
+
+    class _FakeValHistProvider:
+        async def fetch(self, market, secid, years=5):
+            return {
+                "market": market,
+                "secid": secid,
+                "items": [
+                    {"tradeDate": "2026-12-18", "peTtm": "10.0", "pbMrq": "1.2"},
+                    {"tradeDate": "2025-12-18", "peTtm": "12.0", "pbMrq": "1.0"},
+                    {"tradeDate": "2024-12-18", "peTtm": "8.0", "pbMrq": "0.8"},
+                    {"tradeDate": "2023-12-18", "peTtm": "14.0", "pbMrq": "1.4"},
+                ],
+            }
+
+    outcome = await ValuationHistoryEvidenceProvider(_FakeValHistProvider(), years=5).gather(
+        {"market": "A_SHARE", "secid": "1.601318", "stockName": "中国平安"}
+    )
+    assert len(outcome.items) == 1
+    item = outcome.items[0]
+    assert item.source_type == "VALUATION_HISTORY"
+    assert item.as_of == "2026-12-18"
+    # sorted PE: [8, 10, 12, 14] -> median 11.00, pct(<=10) = 2/4 = 50.0%
+    assert "当前 10.00 倍" in item.content
+    assert "中位数 11.00 倍" in item.content
+    assert "历史分位 50.0%" in item.content
+    # sorted PB: [0.8, 1.0, 1.2, 1.4] -> median 1.10, pct(<=1.2) = 3/4 = 75.0%
+    assert "PB(MRQ)：当前 1.20 倍" in item.content
+    assert "中位数 1.10 倍" in item.content
+    assert "历史分位 75.0%" in item.content
+
+
+async def test_evidence_toolbox_exposes_and_dispatches_extra_providers():
+    from evidence.tools import EvidenceToolbox
+    from evidence.bundle import EvidenceItem, TRUST_FILED
+    from evidence.providers import EvidenceOutcome
+
+    class _FakeQuote:
+        async def fetch(self, targets):
+            return {"items": [{
+                "market": "A_SHARE", "secid": "1.601318", "currency": "CNY",
+                "last": "53.69", "pe": "9.85", "pb": "0.93", "dividendYield": "4.8",
+                "asOf": "2026-12-18T15:00:00+08:00", "source": "TENCENT",
+            }]}
+
+    class _FakeValHist:
+        async def fetch(self, market, secid, years=5):
+            return {"items": [{"tradeDate": "2026-12-18", "peTtm": "9.85", "pbMrq": "0.93"}]}
+
+    class _FakeAnn:
+        async def gather(self, task):
+            return EvidenceOutcome([
+                EvidenceItem("ann-1", "ANNOUNCEMENT", TRUST_FILED, "董事会决议公告",
+                             "中国平安公告", "A_SHARE", "1.601318",
+                             url="https://data.eastmoney.com/notices/detail/601318/1.html",
+                             as_of="2026-12-17")
+            ], {"hits": 1})
+
+    toolbox = EvidenceToolbox(
+        quote_provider=_FakeQuote(),
+        valuation_history_provider=_FakeValHist(),
+        announcement_provider=_FakeAnn(),
+    )
+    names = {s["function"]["name"] for s in toolbox.specs()}
+    assert {"quote_snapshot", "valuation_history", "announcements"}.issubset(names)
+
+    task = {"market": "A_SHARE", "secid": "1.601318", "stockName": "中国平安"}
+    q_items, _ = await toolbox.dispatch("quote_snapshot", task, {})
+    v_items, _ = await toolbox.dispatch("valuation_history", task, {})
+    a_items, _ = await toolbox.dispatch("announcements", task, {})
+
+    assert len(q_items) == 1 and "市盈率(PE)=9.85" in q_items[0].content
+    assert len(v_items) == 1 and v_items[0].source_type == "VALUATION_HISTORY"
+    assert len(a_items) == 1 and a_items[0].title == "董事会决议公告"
+
+
+async def test_multi_agent_unlimited_mode_sends_none_and_skips_budget_cutoff():
+    seen_max_tokens: list[tuple[str, int | None]] = []
+
+    class _HugeTokenLLM(_FakeLLM):
+        async def chat(self, messages, *, tools=None, **kwargs):
+            system = str(messages[0].get("content") or "")
+            label = "moderator" if (tools is None and "仲裁" in system) else "worker"
+            seen_max_tokens.append((label, kwargs.get("max_tokens")))
+            resp = await super().chat(messages, tools=tools, **kwargs)
+            return LLMResponse(
+                content=resp.content,
+                tool_calls=resp.tool_calls,
+                prompt_tokens=50000,
+                completion_tokens=10000,
+                model=resp.model,
+            )
+
+    runner = MultiAgentResearchRunner(
+        _HugeTokenLLM(),
+        _FakeToolbox(),
+        max_tokens_per_round=0,
+        worker_synthesis_max_tokens=0,
+        moderator_max_tokens=0,
+        token_budget_per_worker=0,
+    )
+    result = await runner.run(_task())
+
+    assert seen_max_tokens
+    assert all(cap is None for _, cap in seen_max_tokens)
+    for role in result["agentTrace"]["roles"]:
+        assert role.get("stopReason") != "token_budget"
+    assert result["agentTrace"]["budget"]["tokenBudgetPerWorker"] == 0
+    assert result["agentTrace"]["budget"]["moderatorMaxTokens"] is None
+    assert result["agentTrace"]["budget"]["workerMaxTokens"] is None
+
+
+def test_config_reads_configurable_max_tokens(monkeypatch):
+    from core import config
+
+    monkeypatch.setenv("LLM_REPORT_MAX_TOKENS", "16384")
+    monkeypatch.setenv("LLM_WORKER_MAX_TOKENS", "0")
+    loaded = config._build()
+    assert loaded.llm_report_max_tokens == 16384
+    assert loaded.llm_worker_max_tokens is None
+
+    monkeypatch.setenv("LLM_REPORT_MAX_TOKENS", "0")
+    loaded_unlimited = config._build()
+    assert loaded_unlimited.llm_report_max_tokens is None
+
+
+def test_llm_client_payload_omits_max_tokens_when_none_or_zero():
+    from core.llm_client import LLMClient
+
+    client = LLMClient(api_base="https://example.com/v1", api_key="k", model="m")
+    messages = [{"role": "user", "content": "hi"}]
+    p_none = client._payload(messages, streaming=False, temperature=0.2,
+                             web_search=False, thinking=False, max_tokens=None)
+    p_zero = client._payload(messages, streaming=False, temperature=0.2,
+                             web_search=False, thinking=False, max_tokens=0)
+    p_pos = client._payload(messages, streaming=False, temperature=0.2,
+                            web_search=False, thinking=False, max_tokens=8192)
+    assert "max_tokens" not in p_none
+    assert "max_tokens" not in p_zero
+    assert p_pos["max_tokens"] == 8192
+
+
+async def test_valuation_history_provider_supports_real_pb_field_name():
+    from evidence.providers import ValuationHistoryEvidenceProvider
+
+    class _RealShapeValHist:
+        async def fetch(self, market, secid, years=5):
+            return {
+                "market": market,
+                "secid": secid,
+                "items": [
+                    {"tradeDate": "2026-12-18", "peTtm": "9.86", "pb": "0.93"},
+                    {"tradeDate": "2025-12-18", "peTtm": "8.00", "pb": "0.80"},
+                    {"tradeDate": "2024-12-18", "peTtm": "10.00", "pb": "1.10"},
+                    {"tradeDate": "2023-12-18", "peTtm": "12.00", "pb": "1.30"},
+                ],
+            }
+
+    outcome = await ValuationHistoryEvidenceProvider(_RealShapeValHist(), years=5).gather(
+        {"market": "A_SHARE", "secid": "1.601318", "stockName": "中国平安"}
+    )
+    assert len(outcome.items) == 1
+    content = outcome.items[0].content
+    assert "PB(MRQ)：当前 0.93 倍" in content
+    assert "近5年区间 0.80~1.30 倍" in content
+    assert "历史分位 50.0%" in content
+
+
+async def test_dividend_evidence_provider_calculates_annual_payout_and_toolbox_dispatches():
+    from evidence.providers import DividendEvidenceProvider
+    from evidence.tools import EvidenceToolbox
+
+    payload = {
+        "result": {
+            "data": [
+                {
+                    "REPORT_DATE": "2026-06-30 00:00:00",
+                    "IMPL_PLAN_PROFILE": "10派9.80元(含税)",
+                    "PRETAX_BONUS_RMB": 9.8,
+                    "EX_DIVIDEND_DATE": "2026-09-10 00:00:00",
+                    "PLAN_NOTICE_DATE": "2026-08-21 00:00:00",
+                    "ASSIGN_PROGRESS": "实施分配",
+                    "BASIC_EPS": 3.5,
+                },
+                {
+                    "REPORT_DATE": "2025-12-31 00:00:00",
+                    "IMPL_PLAN_PROFILE": "10派17.50元(含税)",
+                    "PRETAX_BONUS_RMB": 17.5,
+                    "EX_DIVIDEND_DATE": "2026-06-10 00:00:00",
+                    "PLAN_NOTICE_DATE": "2026-03-27 00:00:00",
+                    "ASSIGN_PROGRESS": "实施分配",
+                    "BASIC_EPS": 7.0,
+                },
+                {
+                    "REPORT_DATE": "2025-06-30 00:00:00",
+                    "IMPL_PLAN_PROFILE": "10派9.50元(含税)",
+                    "PRETAX_BONUS_RMB": 9.5,
+                    "EX_DIVIDEND_DATE": "2025-10-24 00:00:00",
+                    "PLAN_NOTICE_DATE": "2025-08-27 00:00:00",
+                    "ASSIGN_PROGRESS": "实施分配",
+                    "BASIC_EPS": 4.0,
+                },
+            ]
+        }
+    }
+
+    async def fake_get(url: str) -> str:
+        assert "datacenter-web.eastmoney.com" in url
+        assert "RPT_SHAREBONUS_DET" in url
+        return json.dumps(payload, ensure_ascii=False)
+
+    provider = DividendEvidenceProvider(http_get=fake_get, limit=8)
+    toolbox = EvidenceToolbox(dividend_provider=provider)
+    names = {s["function"]["name"] for s in toolbox.specs()}
+    assert "dividend_history" in names
+
+    items, detail = await toolbox.dispatch(
+        "dividend_history",
+        {"market": "A_SHARE", "secid": "1.601318", "stockName": "中国平安"},
+        {},
+    )
+    assert detail["hits"] == 1
+    assert len(items) == 1
+    assert items[0].source_type == "DIVIDEND"
+    # 2025 annual DPS = (17.5 + 9.5)/10 = 2.7; payout = 2.7 / 7.0 * 100 = 38.6%
+    assert "2025年度每股税前分红合计 2.7 元" in items[0].content
+    assert "现金分红率约 38.6%" in items[0].content
+
+
+async def test_multi_agent_conflicts_ignore_external_web_scrape_dates():
+    class _ConflictToolbox(_FakeToolbox):
+        async def dispatch(self, name, task, args):
+            if name == "financial_snapshot":
+                return [EvidenceItem(
+                    "c-fin", "FUNDAMENTALS", TRUST_FILED, "财报",
+                    "2026-09-30(Q3)：营业收入=7281.34亿元，归母净利润=966.45亿元，EPS(元)=5.55",
+                    "A_SHARE", "1.601318", as_of="2026-09-30")], {"hits": 1}
+            if name == "web_search":
+                return [EvidenceItem(
+                    "c-web", "EXTERNAL_WEB", TRUST_EXTERNAL, "新闻",
+                    "分析师预计全年营业收入 9800 亿元，EPS 8.64 元",
+                    "A_SHARE", "1.601318", as_of="2026-12-20")], {"hits": 1}
+            return await super().dispatch(name, task, args)
+
+    result = await MultiAgentResearchRunner(_FakeLLM(), _ConflictToolbox()).run(_task())
+    assert result["agentTrace"]["ledger"]["conflicts"] == []
+
+
+async def test_remaining_team_gaps_filters_cross_role_duplicates_and_keeps_true_gaps():
+    from agent.multi_agent import EvidenceLedger, _remaining_team_gaps
+
+    ledger = EvidenceLedger()
+    ledger.add([
+        EvidenceItem("v1", "VALUATION_HISTORY", TRUST_FILED, "估值分位", "PE 87% PB 31%",
+                     "A_SHARE", "1.601318", as_of="2026-12-18"),
+        EvidenceItem("q1", "QUOTE", TRUST_FILED, "行情", "现价=53.69，股息率(%)=5.08",
+                     "A_SHARE", "1.601318", as_of="2026-12-18"),
+        EvidenceItem("d1", "DIVIDEND", TRUST_FILED, "分红", "2025年度每股税前分红合计 2.7 元",
+                     "A_SHARE", "1.601318", as_of="2026-06-30"),
+        EvidenceItem("f1", "FUNDAMENTALS", TRUST_FILED, "财报", "营业收入=7281亿元",
+                     "A_SHARE", "1.601318", as_of="2026-09-30"),
+    ])
+    findings = [
+        {"role": "financial", "gaps": [
+            "当前PE/PB、股息率及5年历史双分位未提供",
+            "内部知识库返回0条，无可用文档",
+            "2026Q3单季净利-93.74%的具体归因未披露",
+        ]},
+        {"role": "risk", "gaps": [
+            "历年分红方案与分红率缺失",
+            "缺偿付能力充足率等核心风险指标",
+        ]},
+        {"role": "valuation", "gaps": [
+            "同业可比公司PE/PB/股息率横向锚定未取得",
+        ]},
+    ]
+    remaining = _remaining_team_gaps(findings, ledger)
+    assert remaining == [
+        "2026Q3单季净利-93.74%的具体归因未披露",
+        "缺偿付能力充足率等核心风险指标",
+        "同业可比公司PE/PB/股息率横向锚定未取得",
+    ]
+
+
+async def test_multi_agent_records_configurable_tool_timeout_and_remaining_gaps():
+    runner = MultiAgentResearchRunner(_FakeLLM(), _FakeToolbox(), tool_timeout_seconds=18.5)
+    result = await runner.run(_task())
+    assert result["agentTrace"]["budget"]["toolTimeoutSeconds"] == 18.5
+    assert isinstance(result["agentTrace"]["arbitration"]["remainingGaps"], list)

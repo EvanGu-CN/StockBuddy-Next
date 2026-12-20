@@ -247,7 +247,7 @@ async def lifespan(app: FastAPI):
     try:
         from core.llm_client import LLMClient
 
-        llm_client = LLMClient()
+        llm_client = LLMClient(timeout_seconds=settings.llm_http_timeout_seconds)
     except Exception as exc:  # no key configured: the endpoint degrades to an error event
         logger.warning("llm client unavailable: %s", exc)
 
@@ -260,7 +260,8 @@ async def lifespan(app: FastAPI):
 
     app.state.ask_dyp_runner = AskDypRunner(app.state.rag_retriever, llm_client,
                                             ask_quote_snapshot,
-                                            fundamental_provider=app.state.fundamental_provider)
+                                            fundamental_provider=app.state.fundamental_provider,
+                                            max_tokens=settings.llm_ask_max_tokens)
     app.state.kafka_worker = None
     if os.getenv("AI_ENGINE_ENABLE_KAFKA", "1") != "0":
         try:
@@ -270,6 +271,7 @@ async def lifespan(app: FastAPI):
             from core.task_worker import TaskWorker
             from evidence.pipeline import EvidencePipeline
             from evidence.providers import (AnnouncementEvidenceProvider,
+                                            DividendEvidenceProvider,
                                             FundamentalEvidenceProvider,
                                             QuoteEvidenceProvider,
                                             RagEvidenceProvider, TavilySearchProvider)
@@ -277,10 +279,16 @@ async def lifespan(app: FastAPI):
             from evidence.tools import EvidenceToolbox
             from valuation.runner import TwoStageValuationRunner
 
-            llm_client = LLMClient()
+            llm_client = LLMClient(timeout_seconds=settings.llm_http_timeout_seconds)
             from core.search_provider import make_search_resolver
             search_resolver = make_search_resolver(settings.tavily_api_key, settings.tavily_topic)
-            tavily_provider = TavilySearchProvider(settings.tavily_api_key, topic=settings.tavily_topic, config_resolver=search_resolver)
+            tavily_provider = TavilySearchProvider(
+                settings.tavily_api_key,
+                topic=settings.tavily_topic,
+                query_timeout_seconds=12.0,
+                timeout_seconds=18.0,
+                config_resolver=search_resolver,
+            )
             evidence_pipeline = EvidencePipeline([
                 RagEvidenceProvider(app.state.rag_retriever),
                 FundamentalEvidenceProvider(app.state.fundamental_provider),
@@ -295,19 +303,26 @@ async def lifespan(app: FastAPI):
                 tavily_provider=tavily_provider,
                 fetch_domains=settings.evidence_fetch_domains,
                 fetch_max_chars=settings.evidence_fetch_max_chars,
+                quote_provider=app.state.quote_aggregator,
+                valuation_history_provider=app.state.valuation_history_provider,
+                announcement_provider=AnnouncementEvidenceProvider(limit=10),
+                dividend_provider=DividendEvidenceProvider(limit=8),
             )
             evidence_tool_loop = EvidenceToolLoop(
                 evidence_toolbox,
                 max_rounds=settings.evidence_tool_max_rounds,
                 max_tool_calls=settings.evidence_tool_max_calls,
                 token_budget=settings.evidence_tool_token_budget,
+                max_tokens_per_round=settings.llm_worker_max_tokens,
                 per_tool_timeout_seconds=settings.evidence_tool_per_timeout,
                 overall_timeout_seconds=settings.evidence_tool_total_timeout,
             )
             valuation_runner = TwoStageValuationRunner(
                 llm_client, evidence_provider=evidence_pipeline.gather,
                 tool_loop=evidence_tool_loop.gather,
-                engine_version=settings.engine_version)
+                engine_version=settings.engine_version,
+                stage1_max_tokens=settings.llm_valuation_stage1_max_tokens,
+                stage2_max_tokens=settings.llm_valuation_stage2_max_tokens)
             app.state.evidence_pipeline = evidence_pipeline
             app.state.evidence_tool_loop = evidence_tool_loop
             announcement_provider = AnnouncementEvidenceProvider()
@@ -328,8 +343,16 @@ async def lifespan(app: FastAPI):
                                              quote_provider=research_quote,
                                              evidence_provider=evidence_pipeline.gather,
                                              llm=llm_client,
-                                             evidence_toolbox=evidence_toolbox)
-            holding_health_runner = HoldingHealthRunner(llm_client)
+                                             evidence_toolbox=evidence_toolbox,
+                                             report_max_tokens=settings.llm_report_max_tokens,
+                                             worker_max_tokens=settings.llm_worker_max_tokens,
+                                             worker_token_budget=settings.multi_agent_worker_token_budget,
+                                             multi_agent_max_rounds=settings.multi_agent_max_rounds,
+                                             multi_agent_max_tool_calls=settings.multi_agent_max_tool_calls,
+                                             multi_agent_tool_timeout_seconds=settings.multi_agent_tool_timeout_seconds,
+                                             multi_agent_timeout_seconds=settings.multi_agent_overall_timeout_seconds)
+            holding_health_runner = HoldingHealthRunner(
+                llm_client, max_tokens=settings.llm_holding_health_max_tokens)
 
             class _RoutingRunner:
                 """Routes each dispatch message to the valuation or research runner."""

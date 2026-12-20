@@ -43,6 +43,9 @@ class ResearchEventProcessorTest {
     private ResearchEventProcessor processor;
 
     @Autowired
+    private com.stockbuddy.core.research.service.ResearchLibraryService researchLibraryService;
+
+    @Autowired
     private PointLedgerService pointLedgerService;
 
     @Autowired
@@ -81,6 +84,13 @@ class ResearchEventProcessorTest {
         assertThat(reports.get(0).getSanitizedHtml()).doesNotContain("<script>");
         assertThat(reports.get(0).getAgentTraceJson()).contains("\"mode\":\"MULTI_AGENT\"")
                 .contains("\"role\":\"financial\"");
+        assertThat(reports.get(0).getSourceType()).isEqualTo("DEEP_RESEARCH");
+        assertThat(reports.get(0).getTitle()).isNotBlank();
+        assertThat(reports.get(0).getSummary()).isNotBlank();
+
+        var detail = researchLibraryService.detail(auth.user().id(), reports.get(0).getId());
+        assertThat(detail.methodType()).isEqualTo(reports.get(0).getMethodType());
+        assertThat(detail.agentTraceJson()).contains("\"mode\":\"MULTI_AGENT\"");
 
         AiTaskItem item = item(subTaskId);
         assertThat(item.getStatus()).isEqualTo("SUCCEEDED");

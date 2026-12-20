@@ -226,6 +226,9 @@ stockbuddy:
     weekly-points-limit: 200
   valuation:
     engine-version: v2.0.0
+    deadline-ms: ${VALUATION_DEADLINE_MS:120000}
+  research:
+    deadline-ms: ${RESEARCH_DEADLINE_MS:180000}
   outbox:
     batch-size: 20
     send-timeout-ms: 5000

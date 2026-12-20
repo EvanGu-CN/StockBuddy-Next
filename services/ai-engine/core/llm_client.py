@@ -85,8 +85,8 @@ class LLMClient:
             # O-01: 只传白名单工具的 JSON Schema，模型只能决定调用哪一个，不能改工具实现
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
-        if max_tokens:
-            # 有界输出：估值任务的单阶段纪要不需要无限长，封顶可同时约束延迟与成本
+        if max_tokens is not None and int(max_tokens) > 0:
+            # 可配置输出上限；传 None 或 <= 0 时省略该字段，使用模型自身上限
             payload["max_tokens"] = int(max_tokens)
         if streaming:
             payload["stream_options"] = {"include_usage": True}
@@ -103,6 +103,7 @@ class LLMClient:
     async def stream_events(self, messages: list[dict[str, Any]], *, temperature: float = 0.2,
                             web_search: bool = False, thinking: bool = False,
                             disable_thinking: bool = False,
+                            max_tokens: int | None = None,
                             deadline_epoch_ms: int | None = None):
         """Token-level stream for the interactive SSE channel.
 
@@ -121,6 +122,7 @@ class LLMClient:
 
         payload = self._payload(messages, streaming=True, temperature=temperature,
                                 web_search=web_search, thinking=thinking,
+                                max_tokens=max_tokens,
                                 disable_thinking=disable_thinking)
         headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
         url = f"{self._api_base}/chat/completions"

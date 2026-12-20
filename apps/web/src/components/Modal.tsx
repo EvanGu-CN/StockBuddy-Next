@@ -120,11 +120,11 @@ export default function Modal({
         className={`card my-8 w-full outline-none ${width}`}
       >
         <div className="mb-4 flex items-center justify-between gap-4">
-          <h2 id={titleId} className="text-lg font-bold text-white">
+          <h2 id={titleId} className="text-lg font-bold text-fg">
             {title}
           </h2>
           <button
-            className="rounded-lg border border-line px-2 py-1 text-xs text-slate-400 hover:text-white"
+            className="rounded-lg border border-line px-2 py-1 text-xs text-fg-muted hover:text-fg"
             onClick={onClose}
           >
             关闭

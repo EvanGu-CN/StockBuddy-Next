@@ -76,7 +76,7 @@ public class ValuationService {
     @Value("${stockbuddy.kafka.dispatch-topic:stockbuddy.ai.task.dispatch}")
     private String dispatchTopic;
 
-    @Value("${stockbuddy.internal.deadline-ms:60000}")
+    @Value("${stockbuddy.valuation.deadline-ms:120000}")
     private long deadlineMs;
 
     public ValuationService(AiBatchMapper batchMapper, AiTaskItemMapper taskItemMapper,

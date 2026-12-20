@@ -56,6 +56,13 @@ class ResearchRunner:
                  evidence_provider: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
                  llm: Any | None = None,
                  evidence_toolbox: Any | None = None,
+                 report_max_tokens: int | None = 8192,
+                 worker_max_tokens: int | None = 4096,
+                 worker_token_budget: int = 24000,
+                 multi_agent_max_rounds: int = 3,
+                 multi_agent_max_tool_calls: int = 5,
+                 multi_agent_tool_timeout_seconds: float = 15.0,
+                 multi_agent_timeout_seconds: float = 180.0,
                  clock: Callable[[], int] | None = None) -> None:
         self._retriever = retriever
         self._engine_version = engine_version
@@ -65,13 +72,24 @@ class ResearchRunner:
         self._evidence_provider = evidence_provider
         self._llm = llm
         self._llm_resolver = make_task_resolver(llm) if llm is not None else None
+        self._report_max_tokens = (None if report_max_tokens is None or int(report_max_tokens) <= 0
+                                   else max(200, int(report_max_tokens)))
         self._clock = clock
         # 真正的多 Agent 只在依赖齐全时启用；否则该模式显式降级，不静默伪装
         self._multi_agent = None
         if llm is not None and evidence_toolbox is not None:
             from agent.multi_agent import MultiAgentResearchRunner
             self._multi_agent = MultiAgentResearchRunner(
-                llm, evidence_toolbox, clock=clock)
+                llm, evidence_toolbox,
+                max_rounds=multi_agent_max_rounds,
+                max_tool_calls_per_worker=multi_agent_max_tool_calls,
+                tool_timeout_seconds=multi_agent_tool_timeout_seconds,
+                max_tokens_per_round=worker_max_tokens,
+                worker_synthesis_max_tokens=worker_max_tokens,
+                moderator_max_tokens=report_max_tokens,
+                token_budget_per_worker=worker_token_budget,
+                overall_timeout_seconds=multi_agent_timeout_seconds,
+                clock=clock)
 
     async def run(self, task: dict[str, Any],
                   cancel_check: Callable[[str], Awaitable[bool]] | None = None) -> dict[str, Any]:
@@ -329,7 +347,7 @@ class ResearchRunner:
                 continue
             source = str(hit.get("source_type") or "RAG").strip()
             as_of = str(hit.get("as_of") or "").strip()
-            content = " ".join(str(hit.get("content") or "").split())[:900]
+            content = " ".join(str(hit.get("content") or "").split())[:1800]
             if is_untrusted_source(source):
                 content = wrap_untrusted(content)
             meta = f"来源={source}" + (f"，日期={as_of}" if as_of else "")
@@ -385,7 +403,7 @@ class ResearchRunner:
             thinking=False,
             disable_thinking=True,
             deadline_epoch_ms=task.get("deadlineEpochMs"),
-            max_tokens=1800,
+            max_tokens=self._report_max_tokens,
         )
         return {
             "content": (response.content or "").strip(),
