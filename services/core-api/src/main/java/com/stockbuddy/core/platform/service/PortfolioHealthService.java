@@ -105,7 +105,8 @@ public class PortfolioHealthService {
     // ------------------------------------------------------------------ snapshot
 
     private Map<String, Object> buildSnapshot(Long userId, List<Holding> holdings) {
-        Map<String, BigDecimal> prices = prices(holdings);
+        PriceSnapshot priceSnapshot = prices(holdings);
+        Map<String, BigDecimal> prices = priceSnapshot.prices();
         List<CashAccountView> cashAccounts = portfolioService.cash(userId);
         Map<String, BigDecimal> cash = new HashMap<>();
         for (CashAccountView account : cashAccounts) {
@@ -115,6 +116,7 @@ public class PortfolioHealthService {
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("generatedAt", DISPLAY_TIME.format(LocalDateTime.now(ZONE)));
+        snapshot.put("quotesAsOf", priceSnapshot.asOf());
         snapshot.put("note", "分币种独立分析，不做汇率折算；不使用任何买卖目标价。");
         List<Map<String, Object>> currencies = new ArrayList<>();
         for (String currency : List.of("CNY", "HKD")) {
@@ -188,14 +190,18 @@ public class PortfolioHealthService {
         return row;
     }
 
-    private Map<String, BigDecimal> prices(List<Holding> holdings) {
+    private PriceSnapshot prices(List<Holding> holdings) {
         List<QuoteTarget> targets = holdings.stream()
                 .map(holding -> QuoteTarget.of(holding.getMarket(), holding.getSecid()))
                 .toList();
         Map<String, BigDecimal> prices = new HashMap<>();
+        String asOf = null;
         for (int start = 0; start < targets.size(); start += QUOTE_CHUNK) {
             int end = Math.min(start + QUOTE_CHUNK, targets.size());
             QuoteBatch batch = quoteService.quotes(targets.subList(start, end));
+            if (batch.asOf() != null && (asOf == null || batch.asOf().compareTo(asOf) > 0)) {
+                asOf = batch.asOf();
+            }
             for (QuoteSnapshot snapshot : batch.items()) {
                 if (snapshot.last() == null) {
                     continue;
@@ -207,7 +213,10 @@ public class PortfolioHealthService {
                 }
             }
         }
-        return prices;
+        return new PriceSnapshot(prices, asOf);
+    }
+
+    private record PriceSnapshot(Map<String, BigDecimal> prices, String asOf) {
     }
 
     private BigDecimal distance(BigDecimal boundary, BigDecimal price) {

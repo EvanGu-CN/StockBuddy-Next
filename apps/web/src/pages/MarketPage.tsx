@@ -36,10 +36,10 @@ const STYLE_CODES: { code: string; label: string }[] = [
 
 const STATUS_LABELS: Record<string, string> = {
   OK: '正常',
-  MISSING: '源无数据',
-  DOWN: '源不可用',
-  NO_SOURCE: '无免费源',
-  INSUFFICIENT_SAMPLES: '样本不足',
+  MISSING: '暂无数据',
+  DOWN: '暂不可用',
+  NO_SOURCE: '暂无免费数据源',
+  INSUFFICIENT_SAMPLES: '历史数据不足',
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -51,7 +51,7 @@ const STATUS_STYLES: Record<string, string> = {
 }
 
 function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status
+  return STATUS_LABELS[status] ?? '状态未知'
 }
 
 function StatusPill({ status }: { status: string }) {
@@ -99,9 +99,40 @@ function formatLagTag(tradeDate: string | null | undefined): string | null {
   if (!tradeDate) return null
   const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
   if (tradeDate < todayStr) {
-    return `昨日/历史 (${tradeDate})`
+    return `最近交易日 ${tradeDate}`
   }
   return null
+}
+
+/** 主视图去工程化：把服务端/上游等实现词替换为用户可理解的中文。 */
+function humanizeMarketText(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null
+  return raw
+    .replace(/上游/g, '数据源')
+    .replace(/服务端/g, '')
+    .replace(/降级/g, '数据暂未更新')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+function friendlySectionError(section: MarketSectionView<unknown>, title: string): string {
+  const raw = (section.error ?? '').toLowerCase()
+  if (raw.includes('timeout') || raw.includes('超时')) {
+    return title.includes('资金与广度')
+      ? '涨跌家数暂时获取失败，可点击重试'
+      : `${title}数据源响应较慢，暂时未取到，可点击重试`
+  }
+  if (raw.includes('unavailable') || raw.includes('不可用') || raw.includes('失败')) {
+    return `${title}数据暂时获取失败，可点击重试`
+  }
+  return `${title}数据暂时获取失败，可点击重试`
+}
+
+function staleSnapshotLabel(section: MarketSectionView<unknown>): string {
+  const time = formatMarketTime(section.asOf, section.tradeDate)
+  return time !== EMPTY
+    ? `数据暂未更新，展示最近一次成功快照（${time}）`
+    : '数据暂未更新，展示最近一次成功快照'
 }
 
 /** 段外壳：统一渲染标题、源 / 时点 / 状态，并处理该段自己的失败与空态。 */
@@ -131,15 +162,15 @@ function SectionShell({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
           {section.stale && section.status === 'OK' ? (
-            <span className="pill bg-warning/15 text-warning">降级（上次成功快照）</span>
+            <span className="pill bg-warning/10 text-warning">{staleSnapshotLabel(section)}</span>
           ) : (
             <>
               <StatusPill status={section.status} />
-              {section.stale && <span className="pill bg-warning/15 text-warning">降级（上次成功快照）</span>}
+              {section.stale && <span className="pill bg-warning/10 text-warning">{staleSnapshotLabel(section)}</span>}
             </>
           )}
           {section.source !== null && (
-            <span className="pill bg-surface text-fg-muted">{SOURCE_LABELS[section.source] ?? section.source}</span>
+            <span className="pill bg-surface text-fg-muted">{SOURCE_LABELS[section.source] ?? '其他公开来源'}</span>
           )}
           {formatLagTag(section.tradeDate) && (
             <span className="pill bg-warning/10 text-warning">{formatLagTag(section.tradeDate)}</span>
@@ -151,8 +182,8 @@ function SectionShell({
       </div>
 
       {section.status === 'DOWN' && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
-          <div>该段数据源不可用：{section.error ?? '上游无响应'}</div>
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+          <div>{friendlySectionError(section, title)}</div>
           <button className="btn-ghost mt-2" onClick={onRetry}>
             重试
           </button>
@@ -161,7 +192,7 @@ function SectionShell({
 
       {section.status !== 'DOWN' && section.error !== null && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-          <div>该段部分指标未取到：{section.error}</div>
+          <div>{friendlySectionError(section, title)}</div>
           <button className="btn-ghost mt-2" onClick={onRetry}>
             重试
           </button>
@@ -171,8 +202,8 @@ function SectionShell({
       {section.status !== 'DOWN' && (data === null || (Array.isArray(data) && data.length === 0)) && (
         <EmptyState
           compact
-          title={section.status === 'NO_SOURCE' ? '该指标没有免费数据源' : '暂无数据'}
-          description={section.error ?? '等待同步或点击右上角「刷新市场数据」'}
+          title={section.status === 'NO_SOURCE' ? '该指标暂无免费数据源' : '暂无数据'}
+          description={humanizeMarketText(section.error) ?? '等待同步或点击右上角「刷新市场数据」'}
           action={
             <button className="btn-ghost" onClick={onRetry}>
               重试
@@ -263,8 +294,7 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
             <tr className="text-[11px] uppercase tracking-wider text-fg-muted">
               <th className="px-3 py-2.5 text-center">指数</th>
               <th className="px-3 py-2.5 text-center">估值倍数（近似 PE）</th>
-              <th className="px-3 py-2.5 text-center">5 年分位</th>
-              <th className="px-3 py-2.5 text-center">样本数</th>
+              <th className="px-3 py-2.5 text-center">近 5 年分位</th>
               <th className="px-3 py-2.5 text-center">最新交易日</th>
               <th className="px-3 py-2.5 text-center">状态</th>
             </tr>
@@ -291,11 +321,12 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
                 <td className="px-3 py-2.5 text-center align-middle whitespace-nowrap">
                   <ValuationPercentileBar percentile={item.percentile} />
                 </td>
-                <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-fg-muted">{item.sampleCount ?? EMPTY}</td>
                 <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">{item.latestTradeDate ?? EMPTY}</td>
                 <td className="px-3 py-2.5 text-center align-middle">
                   <StatusPill status={item.status} />
-                  {item.note !== null && <div className="mt-1 text-[11px] text-fg-muted">{item.note}</div>}
+                  {item.note !== null && (
+                    <div className="mt-1 text-[11px] text-fg-muted">{humanizeMarketText(item.note)}</div>
+                  )}
                 </td>
               </tr>
             ))}
@@ -309,13 +340,27 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
             <div className="text-xs font-medium text-fg">
               {current.name} · 估值倍数（近似 PE）{current.window} 序列
             </div>
-            <div className="text-[11px] text-fg-muted">
-              来源：中证指数公开序列；暂不包含 PB 分位
-            </div>
           </div>
           <ValuationSparkline points={current.series} />
         </div>
       )}
+
+      <details className="rounded-xl border border-line bg-ink/30 px-3 py-2 text-[11px] text-fg-muted">
+        <summary className="cursor-pointer select-none hover:text-fg">口径与数据说明</summary>
+        <div className="mt-2 space-y-1">
+          <div>分位口径：p = (小于当前值数 + 0.5 × 等于当前值数) / 样本数 × 100，按近 5 年历史序列计算。</div>
+          <div>数据来源：中证指数公开序列；暂不包含 PB 分位。</div>
+          <div>
+            样本数：
+            {items.map((item, index) => (
+              <span key={item.indexCode}>
+                {index > 0 ? '；' : ''}
+                {item.name} {item.sampleCount ?? EMPTY}
+              </span>
+            ))}
+          </div>
+        </div>
+      </details>
     </div>
   )
 }
@@ -412,7 +457,7 @@ export default function MarketPage() {
             <SectionShell
               id="market-indices"
               title="大盘指数"
-              description="A 股主要指数快照；成交额与时点来自上游，源未给出时显示 —"
+              description="A 股主要指数快照；成交额与时点以数据源返回为准，未给出时显示 —"
               section={data.indices}
               onRetry={retry}
             >
@@ -426,7 +471,7 @@ export default function MarketPage() {
             <SectionShell
               id="market-external"
               title="外部市场"
-              description="港股与美股指数仅作展示：指数不是 A/H 股票实体，不能加入自选或估值"
+              description="港股与美股指数仅作展示：指数不能加入自选或估值"
               section={data.external}
               onRetry={retry}
             >
@@ -436,7 +481,7 @@ export default function MarketPage() {
             <SectionShell
               id="market-valuation"
               title="指数估值分位"
-              description="分位数由服务端按精确口径复算：p = (小于当前值数 + 0.5 × 等于当前值数) / 样本数 × 100"
+              description="按近 5 年估值序列计算分位，分位越高代表相对历史越贵；计算口径见下方「口径与数据说明」"
               section={data.valuations}
               onRetry={retry}
             >
@@ -446,7 +491,7 @@ export default function MarketPage() {
             <SectionShell
               id="market-breadth"
               title="资金与广度"
-              description="涨跌家数来自全市场排序的页级二分统计；无法证明的家数保持为空，不做估算"
+              description="涨跌家数按全市场统计；无法确认的家数保持为空，不做估算"
               section={data.breadth}
               onRetry={retry}
             >
@@ -491,7 +536,7 @@ export default function MarketPage() {
                       ? EMPTY
                       : formatNumber(data.breadth.data.upDownRatio, 4)}
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-500">上涨家数 ÷ 下跌家数（服务端计算）</div>
+                  <div className="mt-1 text-[11px] text-slate-500">上涨家数 ÷ 下跌家数</div>
                 </div>
                 <div className="rounded-xl border border-line bg-ink/40 p-3">
                   <div className="label">涨停 / 跌停</div>
@@ -503,7 +548,7 @@ export default function MarketPage() {
                 <div className="rounded-xl border border-line bg-ink/40 p-3">
                   <div className="label">统计口径</div>
                   <div className="mt-1 text-xs text-slate-300">
-                    {data.breadth.data?.method ? (METHOD_LABELS[data.breadth.data.method] ?? data.breadth.data.method) : EMPTY}
+                    {data.breadth.data?.method ? (METHOD_LABELS[data.breadth.data.method] ?? '全市场统计') : EMPTY}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500">涨跌家数与涨跌停池汇总</div>
                 </div>
@@ -564,7 +609,7 @@ export default function MarketPage() {
                             {SECTION_LABELS[source.section] ?? source.section}
                           </td>
                           <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
-                            {source.source ? (SOURCE_LABELS[source.source] ?? source.source) : EMPTY}
+                            {source.source ? (SOURCE_LABELS[source.source] ?? '其他公开来源') : EMPTY}
                           </td>
                           <td className="px-3 py-2.5 text-center align-middle">
                             <StatusPill status={source.status} />
@@ -573,7 +618,7 @@ export default function MarketPage() {
                             {formatMarketTime(source.asOf, source.tradeDate)}
                           </td>
                           <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
-                            {source.stale ? '缓存快照' : source.error ? '暂不可用' : '正常'}
+                            {source.stale ? '最近一次成功快照' : source.error ? '暂不可用' : '正常'}
                           </td>
                         </tr>
                       ))}

@@ -90,8 +90,11 @@ public class JobFinalizeService {
         boolean refunded = false;
         int points = job.getPointsCharged() == null ? 0 : job.getPointsCharged();
         if (("ERROR".equals(status) || "CANCELLED".equals(status)) && points > 0) {
+            String feature = PointLedgerService.jobFeatureLabel(job.getJobType());
+            PointLedgerService.LedgerContext refundContext = new PointLedgerService.LedgerContext(
+                    feature, null, null, null, null, jobId, feature);
             refunded = pointLedgerService.refundJobIdempotently(job.getUserId(), jobId, points,
-                    "JOB_REFUND:" + jobId);
+                    "JOB_REFUND:" + jobId, null, refundContext);
             if (refunded) {
                 metricsService.refund("job", points);
             }

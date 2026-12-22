@@ -105,6 +105,27 @@ class PointLedgerServiceTest {
         assertThat(pointLedgerService.summary(userId).balance()).isEqualTo(200);
     }
 
+    @Test
+    void ledgerRecordsConversationAndTaskContext() {
+        long userId = USER_SEQ.incrementAndGet();
+        PointLedgerService.LedgerContext context = new PointLedgerService.LedgerContext(
+                "问段永平", "中国平安", "A_SHARE", "1.601318", 12L, null, "中国平安 · 护城河");
+        pointLedgerService.charge(userId, 1, "round-ctx", "ctx:" + userId, false,
+                "JOB_CHARGE", "问段永平扣费 1 积分", context);
+
+        PointLedgerView row = pointLedgerService.recentLedger(userId, 20).stream()
+                .filter(v -> "JOB_CHARGE".equals(v.action()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(row.feature()).isEqualTo("问段永平");
+        assertThat(row.stockName()).isEqualTo("中国平安");
+        assertThat(row.market()).isEqualTo("A_SHARE");
+        assertThat(row.secid()).isEqualTo("1.601318");
+        assertThat(row.conversationId()).isEqualTo(12L);
+        assertThat(row.contextTitle()).isEqualTo("中国平安 · 护城河");
+        assertThat(row.taskId()).isNull();
+    }
+
     private AiTaskItem insertItem(long userId, int unitPoints) {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         AiTaskItem item = new AiTaskItem();

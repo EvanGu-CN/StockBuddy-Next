@@ -34,8 +34,8 @@ import {
 } from '../lib/signals'
 import {
   displayStockCode,
+  klineRangeLabel,
   klineSourceLabel,
-  klineStatusLabel,
   normalizeStockSearchQuery,
   tickRuleLabel,
   toInternalSecid,
@@ -2086,6 +2086,7 @@ export default function WatchlistPage() {
               buy={latestValuation?.referenceBuy ?? NO_LEVELS}
               sell={latestValuation?.referenceSell ?? NO_LEVELS}
               kline={kline}
+              stockName={selected?.name ?? null}
               onRetry={() => void klineQuery.refetch()}
               retrying={klineQuery.isFetching}
             />
@@ -2094,7 +2095,7 @@ export default function WatchlistPage() {
             <div className="rounded-lg border border-line bg-surface/60 px-2.5 py-1.5">
               <span>K 线</span>{' '}
               <span className="font-mono font-medium text-fg">
-                {kline === null ? EMPTY : `${kline.points.length} 根 · ${klineStatusLabel(kline.status)}`}
+                {kline === null ? EMPTY : `${klineRangeLabel(kline.range)} · ${kline.points.length} 个交易日`}
               </span>
             </div>
             <div className="rounded-lg border border-line bg-surface/60 px-2.5 py-1.5">
@@ -2124,19 +2125,19 @@ export default function WatchlistPage() {
             ) : (
               <div className="mt-3 space-y-2.5 text-xs text-fg-muted">
                 <div className="flex items-center justify-between gap-2">
-                  <span>标的</span>
-                  <span className="font-medium text-fg">
+                  <span className="shrink-0 whitespace-nowrap">标的</span>
+                  <span className="text-right font-medium text-fg">
                     {selected.name} · {displayStockCode(selected.secid)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>分组</span>
-                  <span className="text-fg">
+                  <span className="shrink-0 whitespace-nowrap">分组</span>
+                  <span className="text-right text-fg">
                     {selected.groups.length === 0 ? EMPTY : selected.groups.map((group) => group.name).join(' / ')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>标签</span>
+                  <span className="shrink-0 whitespace-nowrap">标签</span>
                   <span className="flex flex-wrap justify-end gap-1">
                     {selected.tags.length === 0 ? (
                       <span className="text-fg-muted">{EMPTY}</span>
@@ -2157,13 +2158,13 @@ export default function WatchlistPage() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>启用档位</span>
-                  <span className="font-mono font-medium text-fg">
+                  <span className="shrink-0 whitespace-nowrap">启用档位</span>
+                  <span className="text-right font-mono font-medium text-fg">
                     买 {selected.buyLevelsCount} / 卖 {selected.sellLevelsCount}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>决策状态</span>
+                  <span className="shrink-0 whitespace-nowrap">决策状态</span>
                   {selected.decision === null ? (
                     <span className="text-fg-muted">{EMPTY}</span>
                   ) : (
@@ -2173,8 +2174,8 @@ export default function WatchlistPage() {
                   )}
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>买卖空间</span>
-                  <span className="font-medium text-fg">
+                  <span className="shrink-0 whitespace-nowrap">买卖空间</span>
+                  <span className="text-right font-medium text-fg">
                     {selected.tradingSpace?.value == null
                       ? EMPTY
                       : `${selected.tradingSpace.value}%（${selected.tradingSpace.label ?? ''}）`}
@@ -2183,27 +2184,27 @@ export default function WatchlistPage() {
                 {selected.latestValuation !== null && (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <span>AI 加权现值</span>
-                      <span className="font-mono font-semibold text-fg">
+                      <span className="shrink-0 whitespace-nowrap">AI 加权现值</span>
+                      <span className="text-right font-mono font-semibold text-fg">
                         {selected.latestValuation.weightedValue === null
                           ? EMPTY
                           : formatMoneyPrice(selected.latestValuation.weightedValue, selected.latestValuation.currency)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span>不确定性</span>
-                      <span className="text-fg">{uncertaintyLabel(selected.latestValuation.uncertainty)}</span>
+                      <span className="shrink-0 whitespace-nowrap">不确定性</span>
+                      <span className="text-right text-fg">{uncertaintyLabel(selected.latestValuation.uncertainty)}</span>
                     </div>
                   </>
                 )}
                 {latestValuation !== null && (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <span>最小报价单位</span>
-                      <span className="text-fg">{tickRuleLabel(latestValuation.tickRule)}</span>
+                      <span className="shrink-0 whitespace-nowrap">最小报价单位</span>
+                      <span className="text-right text-fg">{tickRuleLabel(latestValuation.tickRule)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span>结构状态</span>
+                      <span className="shrink-0 whitespace-nowrap">结构状态</span>
                       <StatusPill status={latestValuation.structureStatus} />
                     </div>
                   </>
@@ -2215,24 +2216,24 @@ export default function WatchlistPage() {
             )}
           </div>
           {selected !== null && (
-            <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-3">
+            <div className="mt-4 grid grid-cols-2 gap-2 border-t border-line pt-3">
               <button
                 type="button"
-                className="btn-ghost min-h-[32px] flex-1 whitespace-nowrap px-2.5 py-1 text-xs"
+                className="btn-ghost min-h-[32px] whitespace-nowrap px-2.5 py-1 text-xs"
                 onClick={() => openEdit(selected)}
               >
                 编辑档位
               </button>
               <button
                 type="button"
-                className="btn-primary min-h-[32px] flex-1 whitespace-nowrap px-2.5 py-1 text-xs"
+                className="btn-primary min-h-[32px] whitespace-nowrap px-2.5 py-1 text-xs"
                 onClick={() => openValuationFor([selected.id])}
               >
                 发起 AI 估值
               </button>
               <button
                 type="button"
-                className="btn-ai min-h-[32px] whitespace-nowrap px-3 py-1 text-xs"
+                className="btn-ai col-span-2 min-h-[32px] w-full whitespace-nowrap px-3 py-1 text-xs"
                 onClick={() =>
                   openCompany({
                     market: selected.market,

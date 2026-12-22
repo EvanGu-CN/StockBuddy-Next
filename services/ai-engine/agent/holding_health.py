@@ -208,7 +208,11 @@ class HoldingHealthRunner:
 
     def _compose(self, snapshot: dict[str, Any], analysis: dict[str, Any]) -> str:
         lines = ["# 持仓体检报告", "",
-                 f"生成时间：{_format_generated_at(snapshot.get('generatedAt'))}", "",
+                 f"生成时间：{_format_generated_at(snapshot.get('generatedAt'))}", ""]
+        if snapshot.get("quotesAsOf"):
+            lines.append(f"行情时点：{_format_generated_at(snapshot.get('quotesAsOf'))}")
+            lines.append("")
+        lines += [
                  "> 分币种独立分析，不做汇率折算；本报告不输出任何买卖目标价。", "",
                  "## 一、组合概览", "",
                  "| 币种 | 现金 | 持仓市值 | 总资产 | 股票仓位 / 现金占比 | 集中度 |",

@@ -89,10 +89,10 @@ public class MarketBreadthService {
         }
         return switch (upstream.error()) {
             case "breadth_suspended_unverified" -> "存在停牌/无涨跌幅标的，其数量无法证明，下跌家数与未知家数留空";
-            case "breadth_budget_exceeded" -> "上游请求预算用尽，仅保留已证明的家数";
-            case "breadth_unsorted" -> "上游排序不符合预期，家数未采用";
-            case "breadth_limit_unavailable" -> "涨跌停家数源不可用";
-            default -> "上游返回错误：" + upstream.error();
+            case "breadth_budget_exceeded" -> "数据请求次数已达上限，仅保留已确认的家数";
+            case "breadth_unsorted" -> "数据排序不符合预期，家数未采用";
+            case "breadth_limit_unavailable" -> "涨跌停家数暂不可用";
+            default -> "数据源返回错误：" + upstream.error();
         };
     }
 }

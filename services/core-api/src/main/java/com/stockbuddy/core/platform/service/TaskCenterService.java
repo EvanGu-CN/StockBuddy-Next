@@ -212,8 +212,9 @@ public class TaskCenterService {
     private TaskCenterView toTask(JobView job) {
         String title = jobTypeLabel(job.jobType());
         boolean byok = "BYOK".equalsIgnoreCase(job.aiSource());
-        int refundedPoints = (!byok && job.refunded()) ? 1 : 0;
-        int netPoints = byok ? 0 : job.pointsCharged();
+        boolean refunded = !byok && job.refunded();
+        int refundedPoints = refunded ? Math.max(1, job.pointsCharged()) : 0;
+        int netPoints = byok ? 0 : Math.max(0, job.pointsCharged() - refundedPoints);
         return new TaskCenterView(job.jobId(), "JOB", job.jobType(), job.status(),
                 job.progressCurrent(), job.progressTotal(), job.progressText(),
                 job.pointsCharged(), job.createdAt(), job.finishedAt(),
@@ -294,7 +295,7 @@ public class TaskCenterService {
         String title = targetSummary == null ? typeLabel : targetSummary + " · " + typeLabel;
         boolean byok = "BYOK".equalsIgnoreCase(batch.getAiSource());
         int refundedPoints = byok ? 0 : items.stream()
-                .filter(item -> Boolean.TRUE.equals(item.getRefunded()))
+                .filter(item -> item.getRefunded() != null && item.getRefunded() == 1)
                 .mapToInt(item -> item.getUnitPoints() == null ? 0 : Math.max(0, item.getUnitPoints()))
                 .sum();
         int netPoints = byok ? 0 : Math.max(0, charged - refundedPoints);
@@ -321,13 +322,15 @@ public class TaskCenterService {
         boolean refunded = !byok && pointLedgerService != null
                 && pointLedgerService.isJobRefunded(userId, job.getJobId());
         int charged = job.getPointsCharged() == null ? 0 : job.getPointsCharged();
+        int refundedPoints = (!byok && refunded) ? Math.max(1, charged) : 0;
+        int netPoints = byok ? 0 : Math.max(0, charged - refundedPoints);
         return new TaskCenterView(job.getJobId(), "JOB", job.getJobType(), job.getStatus(),
                 job.getProgressCurrent() == null ? 0 : job.getProgressCurrent(),
                 job.getProgressTotal() == null ? 0 : job.getProgressTotal(),
                 job.getProgressText(), charged, job.getCreatedAt(), job.getFinishedAt(),
                 title, title, "DONE".equalsIgnoreCase(job.getStatus()) ? 1 : 0,
                 "ERROR".equalsIgnoreCase(job.getStatus()) ? 1 : 0,
-                refunded ? 1 : 0, byok ? 0 : charged, job.getAiSource(),
+                refundedPoints, netPoints, job.getAiSource(),
                 job.getResultType(), job.getResultId(), null);
     }
 

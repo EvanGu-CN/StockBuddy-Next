@@ -20,6 +20,7 @@ import { clearDraft, draftSlot, loadDraft, saveDraft, useUnsavedGuard } from '..
 import { errorText } from '../lib/errors'
 import { EMPTY, formatDateTime, formatMoneyPrice, formatNumber } from '../lib/format'
 import { formatLibrarySummary, formatResearchTitle, RESEARCH_SOURCE_LABELS as SOURCE_LABELS } from '../lib/research'
+import { translateSourceEnums } from '../lib/reportReading'
 import { displayStockCode, normalizeStockSearchQuery, toInternalSecid, uncertaintyLabel } from '../lib/stockCode'
 
 const IMPORT_DRAFT_KEY = draftSlot('research-import')
@@ -206,7 +207,7 @@ function ValuationDetailPanel({
         ) : (
           <>
             <div className="rounded-xl border border-line bg-surface p-4">
-              <MarkdownView content={detail.fullReportMd} />
+              <MarkdownView content={translateSourceEnums(detail.fullReportMd)} />
             </div>
             <details className="rounded-xl border border-line bg-panel px-3 py-2">
               <summary className="cursor-pointer text-xs text-fg-muted hover:text-fg">
@@ -413,7 +414,7 @@ export default function ResearchLibraryPage() {
   const removeReport = useMutation({
     mutationFn: () => api.researchLibrary.remove(selectedReportId),
     onSuccess: () => {
-      toast.success('已逻辑删除该成果，历史版本仍保留在库中')
+      toast.success('已删除该研报，历史版本仍保留在库中')
       updateParam('reportId', '')
       void queryClient.invalidateQueries({ queryKey: ['research-library'] })
     },
@@ -422,7 +423,7 @@ export default function ResearchLibraryPage() {
 
   const requestRemove = async () => {
     const ok = await confirm({
-      title: '逻辑删除研报',
+      title: '删除研报',
       description: '删除后该成果不再出现在成果库，历史版本与关联关系仍保留用于审计，且无法从页面恢复。',
       confirmText: '确认删除',
       danger: true,
@@ -453,6 +454,7 @@ export default function ResearchLibraryPage() {
         item.market,
         item.secid,
         stockNameByKey.get(`${item.market}:${item.secid}`),
+        item.createdAt,
       ).text
       counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
     }
@@ -595,7 +597,7 @@ export default function ResearchLibraryPage() {
                   ? item.valuationId === selectedValuationId
                   : item.reportId !== null && item.reportId === selectedReportId
               const stockName = stockNameByKey.get(`${item.market}:${item.secid}`)
-              const formattedTitle = formatResearchTitle(item.title, item.market, item.secid, stockName)
+              const formattedTitle = formatResearchTitle(item.title, item.market, item.secid, stockName, item.createdAt)
               const isDup = (titleCounts.get(formattedTitle.text) ?? 0) > 1
               const itemRefId = item.valuationId ?? item.reportId
               const formattedSummary = formatLibrarySummary(item)
@@ -623,7 +625,7 @@ export default function ResearchLibraryPage() {
                       </span>
                       {isDup && itemRefId !== null && (
                         <span className="num shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium text-fg-muted">
-                          #{itemRefId}
+                          #{itemRefId} · {formatDateTime(item.createdAt)}
                         </span>
                       )}
                     </div>
@@ -716,6 +718,7 @@ export default function ResearchLibraryPage() {
                       detail.market,
                       detail.secid,
                       stockNameByKey.get(`${detail.market}:${detail.secid}`),
+                      detail.createdAt,
                     ).text}
                   </h2>
                   <div className="num mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
@@ -756,7 +759,7 @@ export default function ResearchLibraryPage() {
                     下载 .md
                   </a>
                   <button className="btn-danger" disabled={removeReport.isPending} onClick={() => void requestRemove()}>
-                    逻辑删除
+                    删除研报
                   </button>
                 </div>
               </div>

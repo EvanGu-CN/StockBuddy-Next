@@ -6,12 +6,13 @@ import type {
   HoldingTransaction,
   Stock,
 } from '../../api/types'
-import { EMPTY, formatMoney, formatNumber, trendClass } from '../../lib/format'
+import { EMPTY, formatDateTime, formatMoney, formatNumber, trendClass } from '../../lib/format'
 
 export interface PortfolioInsightsProps {
   holdings: Holding[]
   stockByKey: Map<string, Stock>
   summaryQuotes?: Record<string, number> | null
+  quotesAsOf?: string | null
   transactions: HoldingTransaction[]
   summaries: CurrencySummary[]
 }
@@ -25,6 +26,7 @@ export default function PortfolioInsights({
   holdings,
   stockByKey,
   summaryQuotes,
+  quotesAsOf,
   transactions,
   summaries,
 }: PortfolioInsightsProps) {
@@ -47,8 +49,10 @@ export default function PortfolioInsights({
           const matched = stockByKey.get(key)
           const rawLast = matched?.quote?.last
           const livePrice =
-            typeof fromSummary === 'number' && Number.isFinite(fromSummary) && fromSummary > 0
-              ? fromSummary
+            summaryQuotes !== null && summaryQuotes !== undefined
+              ? typeof fromSummary === 'number' && Number.isFinite(fromSummary) && fromSummary > 0
+                ? fromSummary
+                : null
               : rawLast !== null && rawLast !== undefined && Number.isFinite(Number(rawLast))
                 ? Number(rawLast)
                 : null
@@ -114,6 +118,11 @@ export default function PortfolioInsights({
     <div className="space-y-6">
       <div className="rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-fg-muted">
         严格遵守 A/H 分币种独立统计（CNY / HKD 不混算）；未加入自选或缺少现价的持仓，市值暂按成本口径并标注「行情缺失」。
+        {quotesAsOf != null && quotesAsOf !== '' && (
+          <span className="ml-1">
+            · 行情快照时点 {formatDateTime(quotesAsOf)}（与持仓总览、持仓表共用同一快照）
+          </span>
+        )}
       </div>
 
       {byCurrency.map((bucket) => (

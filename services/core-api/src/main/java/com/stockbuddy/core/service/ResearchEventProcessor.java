@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockbuddy.core.common.ReportTextSanitizer;
 import com.stockbuddy.core.domain.entity.AiTaskItem;
 import com.stockbuddy.core.domain.entity.ResearchReport;
 import com.stockbuddy.core.domain.mapper.AiTaskItemMapper;
@@ -16,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -28,6 +30,7 @@ public class ResearchEventProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(ResearchEventProcessor.class);
     private static final Set<String> TERMINAL = Set.of("SUCCEEDED", "PARTIAL_DEGRADED", "FAILED", "CANCELLED");
+    private static final DateTimeFormatter TITLE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final AiTaskItemMapper taskItemMapper;
     private final ResearchReportMapper reportMapper;
@@ -111,7 +114,10 @@ public class ResearchEventProcessor {
         if (stockName.isBlank()) {
             stockName = item.getStockName() == null ? item.getSecid() : item.getStockName();
         }
-        report.setTitle(truncate(stockName + " " + methodLabel(methodType), 240));
+        LocalDateTime createdAt = LocalDateTime.now();
+        report.setCreatedAt(createdAt);
+        report.setTitle(truncate(stockName + " " + methodLabel(methodType) + " · "
+                + TITLE_TIME.format(createdAt), 240));
         String question = root.path("question").asText("");
         report.setQuestionText(question.isBlank() ? null : truncate(question, 498));
         report.setToolStepsUsed(root.path("toolStepsUsed").asInt(0));
@@ -126,7 +132,8 @@ public class ResearchEventProcessor {
         String markdown = root.path("reportMarkdown").asText("");
         report.setSummary(extractSummary(markdown, question));
         report.setReportMarkdown(markdown);
-        report.setSanitizedHtml(sanitizer.sanitize(markdown));
+        report.setSanitizedHtml(sanitizer.sanitize(ReportTextSanitizer.exportMarkdown(markdown,
+                citations.isMissingNode() ? null : citations.toString())));
         return report;
     }
 
@@ -164,7 +171,7 @@ public class ResearchEventProcessor {
                 }
             }
             if (!sb.isEmpty()) {
-                return truncate(sb.toString(), 200);
+                return truncate(ReportTextSanitizer.cleanSummary(sb.toString()), 200);
             }
         }
         return (fallbackQuestion == null || fallbackQuestion.isBlank())
@@ -199,8 +206,11 @@ public class ResearchEventProcessor {
 
     private void refund(AiTaskItem item) {
         if (item.getUnitPoints() != null && item.getUnitPoints() > 0) {
+            PointLedgerService.LedgerContext context = new PointLedgerService.LedgerContext(
+                    "深度研报", item.getStockName(), item.getMarket(), item.getSecid(),
+                    null, item.getBatchId(), "任务失败或取消退款");
             boolean refunded = pointLedgerService.refundItemIdempotently(item.getUserId(), item.getId(),
-                    item.getUnitPoints(), "refund:item:" + item.getId());
+                    item.getUnitPoints(), "refund:item:" + item.getId(), null, context);
             if (refunded) {
                 metricsService.refund("research", item.getUnitPoints());
             }

@@ -175,11 +175,36 @@ public class SearchProfileService {
     /** Test connectivity using only ciphertext forwarded to ai-engine; plaintext key never leaves Python. */
     public ConnectivityTestView test(Long userId, Long id) {
         SearchProfile profile = requireOwned(userId, id);
+        return runSearchTest(profile.getProviderType(), profile.getApiBase(),
+                profile.getSearchTopic(), profile.getApiKeyCiphertext());
+    }
+
+    /**
+     * 未保存表单的即时连通性测试：先用 ai-engine 密封当前密钥，再复用同一探测端点；
+     * 不落库、不返回明文 Key。
+     */
+    public ConnectivityTestView testDraft(Long userId, SearchProfileRequest request) {
+        normalizeRequired(request.providerName(), 64, "配置名称");
+        String providerType = normalizeProviderType(request.providerType());
+        String apiBase = normalizeApiBase(request.apiBase(), providerType);
+        String searchTopic = normalizeTopic(request.searchTopic(), providerType);
+        String rawKey = normalizeRequired(request.apiKey(), 512, "API Key");
+        SealedSecret sealed;
+        try {
+            sealed = sealKey(rawKey, providerType);
+        } catch (RuntimeException ex) {
+            return new ConnectivityTestView(false, 0L, "密钥加密服务不可用，请稍后重试", 0, null);
+        }
+        return runSearchTest(providerType, apiBase, searchTopic, sealed.ciphertext());
+    }
+
+    private ConnectivityTestView runSearchTest(String providerType, String apiBase,
+                                               String searchTopic, String ciphertext) {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("provider_type", profile.getProviderType());
-        payload.put("api_base", profile.getApiBase());
-        payload.put("search_topic", profile.getSearchTopic());
-        payload.put("api_key_ciphertext", profile.getApiKeyCiphertext());
+        payload.put("provider_type", providerType);
+        payload.put("api_base", apiBase);
+        payload.put("search_topic", searchTopic);
+        payload.put("api_key_ciphertext", ciphertext);
         Map<String, Object> result;
         try {
             result = aiEngineClient.testSearchProfile(payload);

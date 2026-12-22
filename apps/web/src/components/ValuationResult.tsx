@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { EMPTY, formatMoneyPrice, formatPrice } from '../lib/format'
 import { evidenceSourceLabel, evidenceTrustLabel, formatEvidenceSnippet, providerReasonLabel } from '../lib/evidenceLabels'
+import { countEvidenceBySource, resolveAdoptedCounts, resolveAdoptedTotal } from '../lib/evidenceCounts'
 
 /**
  * 估值结果与证据链的只读渲染：AI 估值页与成果库共用同一套解析与展示，
@@ -119,15 +120,22 @@ export function ScenarioCards({
     <div className="space-y-3">
       {hasRange && (
         <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs">
-          <div className="flex items-center justify-between text-fg-muted">
-            <span>三情景估值区间（{currency ?? ''}）</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-fg-muted">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>三情景估值区间（{currency ?? ''}）</span>
+              {spanStart !== null && spanEnd !== null && (
+                <span className="num text-[11px] text-fg-muted">
+                  区间 {formatPrice(spanStart, currency)} ~ {formatPrice(spanEnd, currency)}
+                </span>
+              )}
+            </div>
             {validCurrent !== null && (
               <span className="num font-semibold text-fg">
                 现价 {formatMoneyPrice(validCurrent, currency)}
               </span>
             )}
           </div>
-          <div className="relative mt-4 mb-5 h-2 rounded-full bg-line">
+          <div className="relative mt-5 mb-5 h-2 rounded-full bg-line">
             {spanStart !== null && spanEnd !== null && (
               <div
                 className="absolute inset-y-0 rounded-full bg-ai/35"
@@ -151,7 +159,7 @@ export function ScenarioCards({
                 style={{ left: `${pct(validCurrent)}%` }}
                 title={`当前现价 ${validCurrent}`}
               >
-                <span className="num absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-primary px-1 py-0.5 text-[9px] font-semibold leading-none text-white">
+                <span className="num absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 text-[9px] font-semibold leading-none text-primary-fg">
                   现价
                 </span>
               </div>
@@ -181,6 +189,10 @@ export function ScenarioCards({
               </span>
             )}
           </div>
+          <div className="num flex items-center justify-between border-t border-line/60 pt-1.5 text-[10px] text-fg-muted">
+            <span>最低 {formatPrice(rawMin, currency)}</span>
+            <span>最高 {formatPrice(rawMax, currency)}</span>
+          </div>
         </div>
       )}
 
@@ -189,7 +201,7 @@ export function ScenarioCards({
           const isBase = scenario.name.toLowerCase() === 'base'
           const isOpen = expanded[scenario.name] === true
           const rationale = scenario.rationale ?? ''
-          const canExpand = (scenario.method?.length ?? 0) > 22 || rationale.length > 48
+          const canExpand = (scenario.method?.length ?? 0) > 10 || rationale.length > 24
           return (
             <div
               key={scenario.name}
@@ -416,15 +428,6 @@ export function parseEvidence(json: string | null | undefined): EvidencePayload 
   return { items: [], report: null }
 }
 
-function countBySource(items: EvidenceCitation[]): Record<string, number> {
-  const counts: Record<string, number> = {}
-  for (const item of items) {
-    const key = item.source_type ?? 'UNKNOWN'
-    counts[key] = (counts[key] ?? 0) + 1
-  }
-  return counts
-}
-
 /** 解析任务级证据归因（拒答时没有估值行，report 存在 ai_task_items.evidence_report_json）。 */
 export function parseEvidenceReport(json: string | null | undefined): EvidenceReport | null {
   if (json === null || json === undefined || json.trim() === '') {
@@ -457,12 +460,28 @@ function providerState(detail: EvidenceProviderDetail): { label: string; tone: s
 /**
  * 证据归因面板：候选/引用条数与逐来源状态，技术指标收起展示。
  */
+const PROVIDER_SOURCE_TYPES: Record<string, string> = {
+  rag: 'RAG',
+  rag_search: 'RAG',
+  fundamentals: 'FUNDAMENTALS',
+  financial_snapshot: 'FUNDAMENTALS',
+  announcement: 'ANNOUNCEMENT',
+  web_search: 'EXTERNAL_WEB',
+  tavily: 'EXTERNAL_WEB',
+  quote: 'QUOTE',
+  dividend: 'DIVIDEND',
+  valuation_history: 'VALUATION_HISTORY',
+  fx: 'FX',
+}
+
 export function EvidenceReportPanel({
   report,
   refusal = false,
+  items,
 }: {
   report: EvidenceReport | null
   refusal?: boolean
+  items?: EvidenceCitation[]
 }) {
   if (report === null) {
     return null
@@ -470,9 +489,14 @@ export function EvidenceReportPanel({
   const providers = Object.entries(report.providers ?? {})
   const errors = report.errors ?? []
   const skipped = report.skipped ?? []
-  const total = report.total ?? 0
+  const adoptedCounts = resolveAdoptedCounts(report, items)
+  const total = resolveAdoptedTotal(report, adoptedCounts, items)
   const candidates = report.candidates ?? total
-  const countSummary = Object.entries(report.counts ?? {})
+  const countSummary = Object.entries(adoptedCounts)
+    .filter(([, value]) => value > 0)
+    .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? evidenceSourceLabel(key)} ${value}`)
+    .join(' / ')
+  const candidateSummary = Object.entries(report.counts ?? {})
     .filter(([, value]) => value > 0)
     .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? evidenceSourceLabel(key)} ${value}`)
     .join(' / ')
@@ -494,6 +518,8 @@ export function EvidenceReportPanel({
           {providers.map(([name, detail]) => {
             const state = providerState(detail)
             const hits = detail.items ?? detail.hits ?? 0
+            const sourceType = PROVIDER_SOURCE_TYPES[name]
+            const adopted = sourceType !== undefined ? (adoptedCounts[sourceType] ?? 0) : null
             return (
               <div
                 key={name}
@@ -501,7 +527,10 @@ export function EvidenceReportPanel({
               >
                 <span className="shrink-0 text-[11px] text-slate-300">{PROVIDER_LABELS[name] ?? name}</span>
                 <span className="flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-[10px]">
-                  <span className={`num ${hits > 0 ? 'text-slate-200' : 'text-slate-500'}`}>{hits} 条</span>
+                  <span className={`num ${hits > 0 ? 'text-slate-200' : 'text-slate-500'}`}>候选 {hits} 条</span>
+                  {adopted !== null && (
+                    <span className="num text-slate-300">采用 {adopted} 条</span>
+                  )}
                   <span className={`${state.tone} break-all`}>{state.label}</span>
                 </span>
               </div>
@@ -513,7 +542,7 @@ export function EvidenceReportPanel({
         <summary className="cursor-pointer select-none hover:text-slate-300">技术详情与检索诊断</summary>
         <div className="mt-1.5 space-y-1.5 rounded-lg bg-ink/40 p-2">
           <div>
-            候选 {candidates} 条 · 采纳 {total} 条
+            候选 {candidates} 条{candidateSummary !== '' ? `（${candidateSummary}）` : ''} · 采用 {total} 条
             {typeof report.elapsedMs === 'number' ? ` · 总耗时 ${(report.elapsedMs / 1000).toFixed(1)}s` : ''}
           </div>
           {trace !== undefined && (
@@ -566,7 +595,7 @@ export function EvidenceReportPanel({
 
 export function EvidencePanel({ citationsJson }: { citationsJson: string | null | undefined }) {
   const evidence = useMemo(() => parseEvidence(citationsJson), [citationsJson])
-  const counts = evidence.report?.returnedCounts ?? countBySource(evidence.items)
+  const counts = countEvidenceBySource(evidence.items)
   const summary = Object.entries(counts)
     .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? evidenceSourceLabel(key)} ${value}`)
     .join(' / ')
@@ -628,7 +657,7 @@ export function EvidencePanel({ citationsJson }: { citationsJson: string | null 
             </div>
           )
         })}
-        {evidence.report !== null && <EvidenceReportPanel report={evidence.report} />}
+        {evidence.report !== null && <EvidenceReportPanel report={evidence.report} items={evidence.items} />}
       </div>
     </details>
   )

@@ -16,6 +16,7 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 
+from core.number_format import currency_label, format_amount_in_yi, period_label
 from core.search_provider import (DEFAULT_SEARCH_ENDPOINTS, ResolvedSearchConfig,
                                   SearchProfileError)
 from evidence.bundle import (TRUST_EXTERNAL, TRUST_FILED, TRUST_USER_DOC,
@@ -120,11 +121,17 @@ class RagEvidenceProvider(EvidenceProvider):
             # 官方年报/中报/季报/公告切片按「已披露事实」参与排序；普通上传文档仍为内部文档
             chunk_source = _text(hit.get("source_type")).upper()
             trust = TRUST_FILED if chunk_source in _OFFICIAL_CHUNK_SOURCES else TRUST_USER_DOC
+            raw_title = _text(hit.get("document_title") or hit.get("title") or hit.get("file_name"))
+            if raw_title in ("", "RAG 片段", "内部资料"):
+                as_of_text = _text(hit.get("as_of")) or "日期未标注"
+                page_no = hit.get("page_no")
+                raw_title = (f"资料库文档（{as_of_text}，第 {page_no} 页）" if page_no is not None
+                             else f"资料库文档（{as_of_text}）")
             items.append(EvidenceItem(
                 chunk_uid=_text(hit.get("chunk_uid") or hit.get("chunkUid")) or stable_uid("rag", market, secid, content[:48]),
                 source_type="RAG",
                 trust_level=trust,
-                title=_text(hit.get("document_title") or hit.get("title") or hit.get("file_name") or "内部资料"),
+                title=raw_title,
                 content=content,
                 market=market,
                 secid=secid,
@@ -174,12 +181,8 @@ class FundamentalEvidenceProvider(EvidenceProvider):
     def _format_metric(cls, key: str, value: Any) -> str:
         raw = str(value).strip()
         if key in cls._YUAN_FIELDS:
-            try:
-                yi = (Decimal(raw) / Decimal("100000000")).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP)
-                return f"{yi}亿元"
-            except (InvalidOperation, ValueError):
-                return f"{raw}元"
+            formatted = format_amount_in_yi(raw, unit="亿元")
+            return formatted if formatted is not None else f"{raw}元"
         try:
             return str(Decimal(raw).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         except (InvalidOperation, ValueError):
@@ -209,7 +212,10 @@ class FundamentalEvidenceProvider(EvidenceProvider):
                 if row.get(key) not in (None, "")
             )
             if metrics:
-                lines.append(f"{row.get('reportDate')}({row.get('reportType')})：{metrics}")
+                row_currency = row.get("currency") or (snapshot or {}).get("currency") or ""
+                lines.append(
+                    f"{row.get('reportDate')}（{period_label(row.get('reportType'))}，{currency_label(row_currency)}）：{metrics}"
+                )
         if not lines:
             return EvidenceOutcome([], {"error": "fundamentals_empty"})
 
@@ -326,12 +332,8 @@ class QuoteEvidenceProvider(EvidenceProvider):
 
         def _fmt_quote_val(key: str, raw: Any) -> str:
             if key == "marketCap":
-                try:
-                    yi = (Decimal(str(raw).strip()) / Decimal("100000000")).quantize(
-                        Decimal("0.01"), rounding=ROUND_HALF_UP)
-                    return f"{yi}亿元"
-                except (InvalidOperation, ValueError):
-                    return str(raw)
+                formatted = format_amount_in_yi(raw, unit="亿元")
+                return formatted if formatted is not None else str(raw)
             if key in ("last", "changePct", "pe", "pb", "dividendYield"):
                 try:
                     return str(Decimal(str(raw).strip()).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))

@@ -315,8 +315,11 @@ public class ValuationEventProcessor {
 
     private void refund(AiTaskItem item) {
         if (item.getUnitPoints() != null && item.getUnitPoints() > 0) {
+            PointLedgerService.LedgerContext context = new PointLedgerService.LedgerContext(
+                    "AI 估值", item.getStockName(), item.getMarket(), item.getSecid(),
+                    null, item.getBatchId(), "任务失败或取消退款");
             boolean refunded = pointLedgerService.refundItemIdempotently(item.getUserId(), item.getId(),
-                    item.getUnitPoints(), "refund:item:" + item.getId());
+                    item.getUnitPoints(), "refund:item:" + item.getId(), null, context);
             if (refunded) {
                 metricsService.refund("valuation", item.getUnitPoints());
             }

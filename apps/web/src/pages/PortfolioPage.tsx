@@ -109,9 +109,11 @@ function resolveHoldingPrice(
   stockByKey: Map<string, Stock>,
 ): number | null {
   const key = `${holding.market}:${holding.secid}`
-  const fromSummary = summaryQuotes?.[key]
-  if (typeof fromSummary === 'number' && Number.isFinite(fromSummary) && fromSummary > 0) {
-    return fromSummary
+  if (summaryQuotes !== null && summaryQuotes !== undefined) {
+    const fromSummary = summaryQuotes[key]
+    return typeof fromSummary === 'number' && Number.isFinite(fromSummary) && fromSummary > 0
+      ? fromSummary
+      : null
   }
   return parseQuoteLast(stockByKey.get(key))
 }
@@ -629,13 +631,6 @@ export default function PortfolioPage() {
               <div className="absolute right-0 z-30 mt-1 w-40 rounded-lg border border-line bg-panel p-1 shadow-pop text-left">
                 <button
                   type="button"
-                  className="block w-full rounded px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface"
-                  onClick={() => setCashModalOpen(true)}
-                >
-                  校准双币种现金
-                </button>
-                <button
-                  type="button"
                   className="block w-full rounded px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface disabled:opacity-50"
                   disabled={rebuildMutation.isPending}
                   onClick={async () => {
@@ -681,6 +676,12 @@ export default function PortfolioPage() {
       {/* ==================== Tab 1: 持仓总览 ==================== */}
       {tab === 'overview' && (
         <div className="space-y-5">
+          {summaryQuery.data !== undefined && (
+            <div className="text-[11px] text-fg-muted">
+              行情快照时点 {formatDateTime(summaryQuery.data.quotesAsOf ?? summaryQuery.data.asOf)}
+              （持仓总览卡片、持仓表与组合洞察共用同一行情快照；行情缺失时显示「—」或「行情缺失」，不补零）
+            </div>
+          )}
           {summaryQuery.isError && (
             <ErrorState
               error={summaryQuery.error}
@@ -1190,6 +1191,7 @@ export default function PortfolioPage() {
           holdings={holdings}
           stockByKey={stockByKey}
           summaryQuotes={summaryQuotes}
+          quotesAsOf={summaryQuery.data?.quotesAsOf ?? summaryQuery.data?.asOf ?? null}
           transactions={transactions}
           summaries={summaries}
         />
@@ -1317,11 +1319,17 @@ export default function PortfolioPage() {
                 className="rounded-xl border border-line bg-surface px-4 py-3"
               >
                 <summary className="cursor-pointer text-xs font-semibold text-fg">
-                  #{report.id} · {report.modelName ?? report.promptVersion} ·{' '}
+                  体检报告 #{report.id} ·{' '}
                   <span className="font-normal text-fg-muted">{formatDateTime(report.createdAt)}</span>
                 </summary>
                 <div className="mt-3">
                   <MarkdownView content={normalizeHealthReportMarkdown(report.reportMarkdown || report.sanitizedHtml)} />
+                  <details className="mt-2 text-[10px] text-fg-muted">
+                    <summary className="cursor-pointer select-none hover:text-fg">技术详情</summary>
+                    <div className="mt-1">
+                      模板 {report.promptVersion ?? EMPTY} · 模型 {report.modelName ?? EMPTY}
+                    </div>
+                  </details>
                 </div>
               </details>
             ))}

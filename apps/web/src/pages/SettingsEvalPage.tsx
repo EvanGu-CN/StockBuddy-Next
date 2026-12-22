@@ -11,7 +11,7 @@ import PageHeader from '../components/PageHeader'
 import { useToast } from '../components/Toast'
 import { formatEvalPercent } from '../components/governance/EvalPanel'
 import { errorText } from '../lib/errors'
-import { EMPTY, formatDateTime } from '../lib/format'
+import { compactContextParts, EMPTY, formatDateTime } from '../lib/format'
 import { useAuth } from '../auth/AuthContext'
 import { ExampleBadge } from '../components/StatusPill'
 import { stripExamplePrefix } from '../lib/demo'
@@ -577,6 +577,8 @@ function SearchProfilesCard() {
   const [editing, setEditing] = useState<SearchProfile | null>(null)
   const [testingId, setTestingId] = useState<number | null>(null)
   const [testResults, setTestResults] = useState<Record<number, ConnectivityTestResult>>({})
+  const [draftTest, setDraftTest] = useState<ConnectivityTestResult | null>(null)
+  const [draftTesting, setDraftTesting] = useState(false)
 
   const searchProfilesQuery = useQuery({
     queryKey: ['search-profiles'],
@@ -674,6 +676,35 @@ function SearchProfilesCard() {
     }
   }
 
+  const testDraftSearchProfile = async () => {
+    if (providerName.trim() === '' || apiKey.trim() === '') {
+      return
+    }
+    setDraftTesting(true)
+    setDraftTest(null)
+    try {
+      const res = await api.settings.testSearchProfileDraft({
+        providerName,
+        providerType,
+        apiBase,
+        ...(subOption !== undefined ? { searchTopic } : {}),
+        apiKey: apiKey.trim(),
+      })
+      setDraftTest(res)
+      if (res.ok) {
+        toast.success(`连接成功 · 延迟 ${res.latencyMs}ms`)
+      } else {
+        toast.error(`连接失败：${res.message}`)
+      }
+    } catch (err) {
+      const msg = errorText(err, '连接失败')
+      setDraftTest({ ok: false, latencyMs: 0, message: msg, hits: 0, model: null })
+      toast.error(`连接失败：${msg}`)
+    } finally {
+      setDraftTesting(false)
+    }
+  }
+
   const handleDelete = async (profile: SearchProfile) => {
     const ok = await confirm({
       title: `删除搜索配置「${profile.providerName}」？`,
@@ -768,6 +799,21 @@ function SearchProfilesCard() {
           </div>
           <button
             type="button"
+            className="btn-ghost !text-xs"
+            disabled={providerName.trim() === '' || apiKey.trim() === '' || draftTesting}
+            title={
+              apiKey.trim() === ''
+                ? '请先填写搜索 API Key 再测试连接'
+                : providerName.trim() === ''
+                  ? '请先填写配置名称'
+                  : undefined
+            }
+            onClick={() => void testDraftSearchProfile()}
+          >
+            {draftTesting ? '测试中…' : '测试连接'}
+          </button>
+          <button
+            type="button"
             className="btn-primary !text-xs"
             disabled={providerName.trim() === '' || apiKey.trim() === '' || saveSearchProfile.isPending}
             onClick={() => saveSearchProfile.mutate()}
@@ -777,6 +823,17 @@ function SearchProfilesCard() {
         </div>
       </div>
 
+      {draftTest !== null && (
+        <div
+          className={`rounded-lg border px-3 py-2 text-xs ${
+            draftTest.ok
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-danger/30 bg-danger/10 text-danger'
+          }`}
+        >
+          {draftTest.ok ? `连接成功 · 延迟 ${draftTest.latencyMs}ms` : `连接失败：${draftTest.message}`}
+        </div>
+      )}
       {message !== null && (
         <div className="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
           {message}
@@ -850,7 +907,7 @@ function SearchProfilesCard() {
                 disabled={testingId === profile.id}
                 onClick={() => void testSearchProfile(profile)}
               >
-                {testingId === profile.id ? '测试中…' : '测试连通性'}
+                {testingId === profile.id ? '测试中…' : '测试连接'}
               </button>
               {profile.active ? (
                 <button
@@ -939,6 +996,8 @@ export default function SettingsEvalPage() {
   const [editingProfile, setEditingProfile] = useState<AiProfile | null>(null)
   const [testingProfileId, setTestingProfileId] = useState<number | null>(null)
   const [profileTestResults, setProfileTestResults] = useState<Record<number, ConnectivityTestResult>>({})
+  const [draftProfileTest, setDraftProfileTest] = useState<ConnectivityTestResult | null>(null)
+  const [draftProfileTesting, setDraftProfileTesting] = useState(false)
 
   const pointsQuery = useQuery({ queryKey: ['points'], queryFn: api.points.summary })
   const limitsQuery = useQuery({ queryKey: ['system-limits'], queryFn: api.system.limits, staleTime: 5 * 60_000 })
@@ -1013,6 +1072,36 @@ export default function SettingsEvalPage() {
       toast.error(msg)
     } finally {
       setTestingProfileId((current) => (current === profile.id ? null : current))
+    }
+  }
+
+  const testDraftAiProfile = async () => {
+    if (providerName.trim() === '' || modelName.trim() === '' || apiKey.trim() === '') {
+      return
+    }
+    setDraftProfileTesting(true)
+    setDraftProfileTest(null)
+    try {
+      const res = await api.settings.testProfileDraft({
+        providerName,
+        apiBase,
+        modelName,
+        apiKey: apiKey.trim(),
+        thinkingEnabled: thinking,
+        webSearchEnabled: webSearch,
+      })
+      setDraftProfileTest(res)
+      if (res.ok) {
+        toast.success(`连接成功 · 延迟 ${res.latencyMs}ms`)
+      } else {
+        toast.error(`连接失败：${res.message}`)
+      }
+    } catch (err) {
+      const msg = errorText(err, '连接失败')
+      setDraftProfileTest({ ok: false, latencyMs: 0, message: msg, hits: null, model: modelName })
+      toast.error(`连接失败：${msg}`)
+    } finally {
+      setDraftProfileTesting(false)
     }
   }
 
@@ -1267,16 +1356,49 @@ export default function SettingsEvalPage() {
               />
               开启联网检索
             </label>
-            <span className="text-[11px] text-fg-muted">保存后可在下方列表中一键测试连通性</span>
+            <span className="text-[11px] text-fg-muted">可先测试连接再保存；保存后也可在下方列表随时复测</span>
             <button
               type="button"
-              className="btn-primary ml-auto !text-xs"
+              className="btn-ghost ml-auto !text-xs"
+              disabled={
+                providerName.trim() === '' ||
+                modelName.trim() === '' ||
+                apiKey.trim() === '' ||
+                draftProfileTesting
+              }
+              title={
+                apiKey.trim() === ''
+                  ? '请先填写 API Key 再测试连接'
+                  : providerName.trim() === '' || modelName.trim() === ''
+                    ? '请先填写服务商标识与模型名称'
+                    : undefined
+              }
+              onClick={() => void testDraftAiProfile()}
+            >
+              {draftProfileTesting ? '测试中…' : '测试连接'}
+            </button>
+            <button
+              type="button"
+              className="btn-primary !text-xs"
               disabled={apiKey.trim() === '' || saveProfile.isPending}
               onClick={() => saveProfile.mutate()}
             >
               {saveProfile.isPending ? '加密保存…' : '加密保存'}
             </button>
           </div>
+          {draftProfileTest !== null && (
+            <div
+              className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+                draftProfileTest.ok
+                  ? 'border-success/30 bg-success/10 text-success'
+                  : 'border-danger/30 bg-danger/10 text-danger'
+              }`}
+            >
+              {draftProfileTest.ok
+                ? `连接成功 · 延迟 ${draftProfileTest.latencyMs}ms`
+                : `连接失败：${draftProfileTest.message}`}
+            </div>
+          )}
           {message !== null && (
             <div className="mt-3 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
               {message}
@@ -1353,7 +1475,7 @@ export default function SettingsEvalPage() {
                     disabled={testingProfileId === profile.id}
                     onClick={() => void testAiProfile(profile)}
                   >
-                    {testingProfileId === profile.id ? '测试中…' : '测试连通性'}
+                    {testingProfileId === profile.id ? '测试中…' : '测试连接'}
                   </button>
                   {!profile.active && (
                     <button
@@ -1493,11 +1615,22 @@ export default function SettingsEvalPage() {
               {(ledgerQuery.data ?? []).map((entry) => {
                 const actionMeta = LEDGER_ACTION_LABELS[entry.action] ?? { label: entry.action, tone: 'bg-surface text-fg-muted' }
                 const detailParts = stripExamplePrefix(entry.detail)
-                const isTaskRef =
+                const contextParts = compactContextParts([entry.feature, entry.stockName, entry.contextTitle])
+                const legacyTaskRef =
                   (entry.action === 'BATCH_CHARGE' || entry.action === 'JOB_CHARGE') &&
                   entry.refId != null &&
                   entry.refId.length >= 8 &&
                   !detailParts.text.includes('问段永平')
+                const taskId = entry.taskId ?? (legacyTaskRef ? entry.refId : null)
+                const conversationHref =
+                  entry.conversationId != null
+                    ? `/research/ask?conversationId=${entry.conversationId}${
+                        entry.market != null ? `&market=${encodeURIComponent(entry.market)}` : ''
+                      }${entry.secid != null ? `&secid=${encodeURIComponent(entry.secid)}` : ''}`
+                    : null
+                const hasAssociation =
+                  conversationHref !== null || taskId !== null || contextParts.length > 0
+                const taskIdValue = taskId ?? null
                 return (
                   <tr key={entry.id} className="table-row">
                     <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg-muted">
@@ -1521,15 +1654,34 @@ export default function SettingsEvalPage() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         {detailParts.isExample && <ExampleBadge />}
                         <span>{detailParts.text}</span>
-                        {isTaskRef && (
+                        {conversationHref !== null && (
                           <Link
-                            to={`/tasks?taskId=${encodeURIComponent(entry.refId!)}`}
+                            to={conversationHref}
+                            className="shrink-0 text-[11px] font-medium text-ai hover:underline"
+                          >
+                            查看会话
+                          </Link>
+                        )}
+                        {conversationHref === null && taskIdValue !== null && (
+                          <Link
+                            to={`/tasks?taskId=${encodeURIComponent(taskIdValue)}`}
                             className="shrink-0 text-[11px] font-medium text-ai hover:underline"
                           >
                             查看任务
                           </Link>
                         )}
+                        {!hasAssociation && (
+                          <span className="shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-fg-muted">
+                            历史记录
+                          </span>
+                        )}
                       </div>
+                      {contextParts.length > 0 && (
+                        <div className="mt-0.5 text-[11px] text-fg-muted">
+                          {contextParts.join(' · ')}
+                          {entry.conversationId != null ? ` · 会话 #${entry.conversationId}` : ''}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 )

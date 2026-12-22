@@ -517,7 +517,7 @@ export default function WorkbenchPage() {
                       </strong>
                     </span>
                     <span>
-                      XIRR{' '}
+                      年化收益率{' '}
                       <strong className={`num font-medium ${trendClass(account.xirr)}`}>
                         {formatPct(account.xirr)}
                       </strong>
@@ -622,6 +622,7 @@ export default function WorkbenchPage() {
                   item.market,
                   item.secid,
                   stockNameByKey.get(`${item.market}:${item.secid}`),
+                  item.createdAt,
                 )
                 return (
                 <button

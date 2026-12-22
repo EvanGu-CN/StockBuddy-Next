@@ -399,7 +399,7 @@ public class MarketService {
             } catch (RuntimeException ex) {
                 log.warn("index valuation failed for {}: {}", meta.code(), ex.toString());
                 note = "估值序列刷新失败：" + (ex.getMessage() == null || ex.getMessage().isBlank()
-                        ? "上游不可用" : ex.getMessage());
+                        ? "数据源暂不可用" : ex.getMessage());
                 cache.putNote(meta.code(), note);
             }
         } else if (series.isEmpty()) {

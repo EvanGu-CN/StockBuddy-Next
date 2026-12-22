@@ -376,6 +376,7 @@ public class AlertScanService {
         alert.setTargetUrl("/?stockId=" + stock.getId());
         alert.setTriggerValue(triggerValue);
         alert.setCurrentValue(currentValue);
+        alert.setIsDemo(false);
         alert.setCreatedAt(LocalDateTime.now(clock));
         return alert;
     }

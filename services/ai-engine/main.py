@@ -572,6 +572,33 @@ def _redact_secret(text: str, secret: str) -> str:
     return cleaned[:240]
 
 
+def _friendly_upstream_error(text: str) -> str:
+    """把上游原始报错映射为中文人话（P1-11），不把英文 JSON 直接抛给用户。"""
+    import re
+
+    cleaned = str(text or "").strip()
+    status = re.search(r"status\s+(\d{3})", cleaned, re.IGNORECASE)
+    if status:
+        code = status.group(1)
+        if code in ("401", "403"):
+            return f"API Key 无效或已过期（{code}），请重新填写密钥"
+        if code == "404":
+            return f"接口地址或模型名称不存在（{code}），请检查接口地址与模型名"
+        if code == "429":
+            return f"请求过于频繁或额度不足（{code}），请稍后重试"
+        if code.startswith("5"):
+            return f"服务商暂时不可用（{code}），请稍后重试"
+        return f"服务商返回异常（{code}），请检查接口地址、模型与密钥"
+    lowered = cleaned.lower()
+    if "http error" in lowered or "connect" in lowered or "timed out" in lowered:
+        return "无法访问接口地址，请检查网络或接口地址是否正确"
+    if "no choices" in lowered or "not json" in lowered:
+        return "服务商返回内容无法解析，请确认接口地址指向兼容 OpenAI 的服务"
+    if "api key is not configured" in lowered:
+        return "尚未填写 API Key"
+    return cleaned or "请检查服务商、接口地址与密钥"
+
+
 @router.post("/profiles/test-llm")
 async def test_llm_profile(payload: TestLlmProfileRequest) -> dict[str, object]:
     import time
@@ -614,11 +641,12 @@ async def test_llm_profile(payload: TestLlmProfileRequest) -> dict[str, object]:
         return {"ok": False, "latencyMs": latency_ms, "model": payload.model_name.strip(), "message": "连接超时（>10s）"}
     except (LLMError, Exception) as exc:  # noqa: BLE001
         latency_ms = int((time.perf_counter() - started) * 1000)
+        redacted = _redact_secret(str(exc), api_key)
         return {
             "ok": False,
             "latencyMs": latency_ms,
             "model": payload.model_name.strip(),
-            "message": _redact_secret(str(exc), api_key) or type(exc).__name__,
+            "message": _friendly_upstream_error(redacted) or type(exc).__name__,
         }
 
 
@@ -664,11 +692,12 @@ async def test_search_profile(payload: TestSearchProfileRequest) -> dict[str, ob
         return {"ok": False, "latencyMs": latency_ms, "hits": 0, "message": "连接超时（>10s）"}
     except Exception as exc:  # noqa: BLE001
         latency_ms = int((time.perf_counter() - started) * 1000)
+        redacted = _redact_secret(str(exc), api_key)
         return {
             "ok": False,
             "latencyMs": latency_ms,
             "hits": 0,
-            "message": _redact_secret(str(exc), api_key) or type(exc).__name__,
+            "message": _friendly_upstream_error(redacted) or type(exc).__name__,
         }
 
 

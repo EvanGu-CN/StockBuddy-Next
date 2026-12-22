@@ -404,3 +404,25 @@
   4. `/watchlist` 的 `配置与估值摘要` 显示原始枚举 `HKEX_TICK_BAND` 与 `OK`；`历史` 版本 `#48` 列表中漏列 `S3: 82.00`。
 - **改造建议**：持仓卡片汇总与表格行共享同一行情快照状态；抽屉切换 A/H 时明确同步主视图或弱化背景高亮；排查本地 Vite 退出原因；中文化 `HKEX_TICK_BAND`/`OK` 并补全历史快照字段。
 - **验收标准（DoD）**：同一时刻持仓卡与表格市值一致；A/H 切换前背景与抽屉实体指向清晰无误导；本地开发服务持续稳定运行。
+
+---
+
+## 六、复测与收尾记录（2026-12-22）
+
+### 1. 全量实机复测结论（`http://localhost:5173`，`1280×800`）
+
+- **P0（3 / 3 全部通过）**：`P0-01`（`问段永平` 连续 2 轮估值反驳零误拦、刷新持久化）、`P0-02`（港股 `02318`/`00700` 财报快照显式标注 `财报币种 CNY`）、`P0-03`（`港币账户` 负年化收益率 `-4.87%` 与负浮盈 `-3,125.00` 均标绿）。
+- **P1（10 项一次通过 + 2 项残余已收尾）**：`P1-01`~`P1-06`、`P1-08`、`P1-10`~`P1-12` 通过；`P1-07` 与 `P1-09` 实测发现的残余问题已同步修复。
+- **P2（6 / 6 全部通过）**：`P2-01`~`P2-06` 均实测通过，全程零 Console 报错与零 4xx/5xx 失败请求。
+
+### 2. 本轮收尾修复明细
+
+| 编号 | 修复内容 | 验证方式 |
+| --- | --- | --- |
+| **P1-09 残余** | `TaskCenterService.java` 修复 `AiTaskItem.refunded` 为 `Integer` 时误用 `Boolean.TRUE.equals` 导致外层列表 `实扣积分` 仍显示 `1` 的 Bug，并统一已退款 `JOB` 的 `netPointsCharged` 计算；`TaskCenterControllerTest.java` 新增分页列表退款字段断言；`TasksPage.tsx` 将无效 Tailwind 类名（`bg-ok`/`bg-bad`/`bg-warn`/`bg-fg-subtle`/`text-ok`）替换为真实设计令牌（`bg-success`/`bg-danger`/`bg-warning`/`bg-fg-muted/50`/`text-success`）。 | Maven `mvn test`（覆盖）+ `/tasks` 实机核验（Java 改动需重启 `core-api` 生效）。 |
+| **P1-07 残余 A** | `ValuationPage.tsx` 创建批次返回值若已为终态（如缓存命中 `DONE`）时直接设置 `streamStatus` 并刷新结果缓存；`StatusPill` 在 `batchFinished` 后强制使用 `batch.status`，防止徽章卡在 `进行中`。 | `typecheck` + `build`。 |
+| **P1-07 残余 B** | `ValuationResult.tsx` 将 `现价` 药丸文字改为 `text-primary-fg` 修复浅色模式暗底暗字；补齐横条头部 `区间` 与底部 `最低 / 最高` 极值刻度；调低情景卡 `展开全文` 触发阈值适配中文文案。 | `/research/library?valuationId=39` 截图核验通过。 |
+| **P1-08 微瑕** | `AskDypPage.tsx` 去除副标题 `(market, secid)`；`MarkdownView.tsx` 支持递归解析加粗段落内的引用角标，且无序号时回退中文来源类别名而非裸 ID。 | `/research/ask?conversationId=13` 实机核验通过。 |
+| **P1-06 微瑕** | `ResearchLibraryPage.tsx` 将研报操作文案 `逻辑删除` 改为 `删除研报`。 | `/research/library?reportId=35` 实机核验通过。 |
+| **P1-03 / P2-05 微瑕** | `ValuationChart.tsx` 关闭画布内浮动 `AI 估值带` 标签避免压 K 线与 `卖2 510`，将区间数值并入图层开关胶囊；`WatchlistPage.tsx` 摘要左侧标签防折行，底部按钮改为 2 列 + 全宽 `公司详情` 对齐。 | `/watchlist?stockId=43` 实机核验通过。 |
+| **P1-01 微瑕** | `WorkbenchPage.tsx` 将持仓概览卡 `XIRR` 统一为 `年化收益率`（注：`scripts/demo_seed.py` 的 `make_minimal_pdf` 为 ASCII-only/`latin1`，故保留英文演示 PDF 原文并由 UI `示例数据` 徽章明确标识）。 | `/` 实机核验通过。 |

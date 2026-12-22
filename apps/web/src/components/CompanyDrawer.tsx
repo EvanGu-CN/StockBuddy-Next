@@ -25,7 +25,7 @@ import {
 import { ExampleBadge } from './StatusPill'
 import { isExampleRecord, stripExamplePrefix } from '../lib/demo'
 import { evidenceSourceLabel, formatPageSection } from '../lib/evidenceLabels'
-import { displayStockCode, uncertaintyLabel } from '../lib/stockCode'
+import { displayStockCode, publicSourceLabel, reportPeriodLabel, uncertaintyLabel } from '../lib/stockCode'
 import { FRESHNESS_CLASS, FRESHNESS_LABEL } from '../lib/rag'
 import { formatLibrarySummary, formatResearchTitle, RESEARCH_SOURCE_LABELS } from '../lib/research'
 import EmptyState from './EmptyState'
@@ -246,7 +246,7 @@ function CompanyDrawerPanel({
   const reportTitleCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const item of reports) {
-      const normalized = formatResearchTitle(item.title, item.market, item.secid, displayName).text
+      const normalized = formatResearchTitle(item.title, item.market, item.secid, displayName, item.createdAt).text
       counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
     }
     return counts
@@ -395,7 +395,7 @@ function CompanyDrawerPanel({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
                   <span>最新报告期 {fundamentals.latest?.reportDate ?? EMPTY}</span>
-                  <span>{fundamentals.latest?.reportType ?? EMPTY}</span>
+                  <span>{reportPeriodLabel(fundamentals.latest?.reportType)}</span>
                   <span>财报币种 {reportCurrency}</span>
                   {currencyDiffers && (
                     <span className="pill bg-info/15 text-info">
@@ -449,7 +449,7 @@ function CompanyDrawerPanel({
                   {currencyDiffers
                     ? `财报口径 ${reportCurrency}（证券交易币种 ${tradingCurrency}，未做汇率折算） · `
                     : `财报币种 ${reportCurrency} · `}
-                  来源 {fundamentals.source ?? EMPTY} · 抓取 {formatDateTime(fundamentals.fetchedAt)} ·
+                  来源 {publicSourceLabel(fundamentals.source)} · 抓取 {formatDateTime(fundamentals.fetchedAt)} ·
                   金额按亿/万缩写，悬停看原值，缺失显示「—」
                 </div>
               </div>
@@ -577,7 +577,7 @@ function CompanyDrawerPanel({
             )}
             <div className="space-y-2">
               {reports.map((item) => {
-                const formatted = formatResearchTitle(item.title, item.market, item.secid, displayName)
+                const formatted = formatResearchTitle(item.title, item.market, item.secid, displayName, item.createdAt)
                 const isDup = (reportTitleCounts.get(formatted.text) ?? 0) > 1
                 const summaryText = formatLibrarySummary(item)
                 return (
@@ -592,7 +592,9 @@ function CompanyDrawerPanel({
                         <span className="truncate text-xs font-semibold text-white">
                           {formatted.text}
                           {isDup && item.reportId !== null && (
-                            <span className="ml-1 font-mono font-normal text-fg-muted">#{item.reportId}</span>
+                            <span className="ml-1 font-mono font-normal text-fg-muted">
+                              #{item.reportId} · {formatDateTime(item.createdAt)}
+                            </span>
                           )}
                         </span>
                       </span>

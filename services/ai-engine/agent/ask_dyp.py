@@ -21,6 +21,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from core.llm_client import LLMError
 from core.llm_provider import ByokProfileError, ResolvedLLM, make_task_resolver
+from core.number_format import currency_label, format_amount_in_yi, period_label
 from rag.hybrid_retriever import validate_scope
 
 PROMPT_VERSION = "ask-dyp-v1"
@@ -278,8 +279,8 @@ class AskDypRunner:
             except (InvalidOperation, ValueError):
                 return str(raw)
             if key in yi_fields:
-                yi = (dec / Decimal("100000000")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                return f"{yi:,.2f}亿"
+                formatted = format_amount_in_yi(dec)
+                return formatted if formatted is not None else str(raw)
             q = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             return f"{q}%" if key in pct_fields else str(q)
 
@@ -291,18 +292,19 @@ class AskDypRunner:
             )
             if metrics:
                 period_lines.append(
-                    f"{row.get('reportDate')}({row.get('reportType')}, {row_currency})：{metrics}"
+                    f"{row.get('reportDate')}（{period_label(row.get('reportType'))}，{currency_label(row_currency)}）：{metrics}"
                 )
         if not period_lines:
             return None
         latest_date = str(rows[0].get("reportDate") or "latest")
         uid = f"fund:{market}:{secid}:{latest_date}"
         summary_text = "；".join(period_lines)
+        display_name = stock_name or _display_code(secid)
         return {
             "line": f"[{uid}] {summary_text}",
             "citation": {
                 "chunkUid": uid,
-                "title": f"{stock_name or secid} 财报快照（{latest_date}）",
+                "title": f"{display_name} 财报快照（{latest_date}）",
                 "sourceUrl": None,
                 "score": None,
                 "snippet": summary_text[:400],
@@ -343,7 +345,7 @@ class AskDypRunner:
             "line": f"[{uid}] {text}",
             "citation": {
                 "chunkUid": uid,
-                "title": f"{stock_name or secid} 实时行情快照",
+                "title": f"{stock_name or _display_code(secid)} 实时行情快照",
                 "sourceUrl": None,
                 "score": None,
                 "snippet": text[:400],
@@ -404,10 +406,24 @@ def _event(name: str, data: dict[str, Any]) -> dict[str, Any]:
     return {"event": name, "data": data}
 
 
+def _display_code(secid: Any) -> str:
+    text = str(secid or "").strip()
+    return text.split(".")[-1] if "." in text else text
+
+
 def _citation(hit: dict[str, Any]) -> dict[str, Any]:
+    raw_title = str(
+        hit.get("document_title") or hit.get("title") or hit.get("doc_title")
+        or hit.get("file_name") or ""
+    ).strip()
+    if raw_title in ("", "RAG 片段", "内部资料"):
+        as_of = str(hit.get("as_of") or "").strip() or "日期未标注"
+        page_no = hit.get("page_no")
+        raw_title = (f"资料库文档（{as_of}，第 {page_no} 页）" if page_no is not None
+                     else f"资料库文档（{as_of}）")
     return {
         "chunkUid": hit.get("chunk_uid") or hit.get("chunkUid"),
-        "title": hit.get("title") or hit.get("doc_title"),
+        "title": raw_title,
         "sourceUrl": hit.get("source_url") or hit.get("sourceUrl"),
         "score": hit.get("score"),
         "snippet": _snippet(hit),

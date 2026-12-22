@@ -123,9 +123,12 @@ public class ResearchService {
         String traceId = currentTraceId();
         boolean byok = "BYOK".equalsIgnoreCase(request.aiSource());
         String aiSource = byok ? "BYOK" : "SITE";
+        String title = question.isBlank() ? "深度研报" : (question.length() > 80 ? question.substring(0, 80) : question);
+        PointLedgerService.LedgerContext chargeContext = new PointLedgerService.LedgerContext(
+                "深度研报", request.stockName(), request.market(), request.secid(), null, batchId, title);
         int charged = pointLedgerService.charge(
                 userId, unitPoints, batchId, "batch:" + batchId, byok,
-                "BATCH_CHARGE", "深度研报扣费 " + unitPoints + " 积分");
+                "BATCH_CHARGE", "深度研报扣费 " + unitPoints + " 积分", chargeContext);
 
         AiBatch batch = new AiBatch();
         batch.setBatchId(batchId);

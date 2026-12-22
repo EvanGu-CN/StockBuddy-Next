@@ -226,6 +226,7 @@ export interface CurrencySummary {
 export interface PortfolioSummary {
   fxNote: string
   asOf: string
+  quotesAsOf?: string | null
   currencies: CurrencySummary[]
   referenceFxRate?: number | null
   referenceFxPair?: string | null
@@ -421,6 +422,13 @@ export interface PointLedger {
   refId: string | null
   detail: string
   createdAt: string
+  feature: string | null
+  stockName: string | null
+  market: Market | null
+  secid: string | null
+  conversationId: number | null
+  taskId: string | null
+  contextTitle: string | null
 }
 
 export interface RagDocument {

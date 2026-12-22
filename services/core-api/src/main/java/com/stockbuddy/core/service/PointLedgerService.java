@@ -86,7 +86,7 @@ public class PointLedgerService {
     @Transactional
     public int charge(Long userId, int points, String refId, String idempotencyKey, boolean byok) {
         return charge(userId, points, refId, idempotencyKey, byok, "BATCH_CHARGE",
-                "AI 估值扣费 " + points + " 积分");
+                "AI 估值扣费 " + points + " 积分", LedgerContext.NONE);
     }
 
     /**
@@ -95,13 +95,24 @@ public class PointLedgerService {
      */
     @Transactional
     public int chargeJob(Long userId, int points, String jobId, boolean byok) {
+        return chargeJob(userId, points, jobId, byok, LedgerContext.NONE);
+    }
+
+    @Transactional
+    public int chargeJob(Long userId, int points, String jobId, boolean byok, LedgerContext context) {
         return charge(userId, points, jobId, "JOB_CHARGE:" + jobId, byok, "JOB_CHARGE",
-                "AI 任务扣费 " + points + " 积分");
+                "AI 任务扣费 " + points + " 积分", context);
     }
 
     @Transactional
     public int charge(Long userId, int points, String refId, String idempotencyKey,
                       boolean byok, String action, String detail) {
+        return charge(userId, points, refId, idempotencyKey, byok, action, detail, LedgerContext.NONE);
+    }
+
+    @Transactional
+    public int charge(Long userId, int points, String refId, String idempotencyKey,
+                      boolean byok, String action, String detail, LedgerContext context) {
         if (byok || points <= 0) {
             // BYOK consumes the user's own key: zero charge, zero ledger noise
             return 0;
@@ -116,7 +127,7 @@ public class PointLedgerService {
         }
         int newBalance = account.getBalance() - points;
         accountMapper.updateBalance(userId, newBalance, account.getPeriodStart());
-        recordLedger(userId, -points, newBalance, action, refId, idempotencyKey, detail);
+        recordLedger(userId, -points, newBalance, action, refId, idempotencyKey, detail, context);
         return points;
     }
 
@@ -129,12 +140,19 @@ public class PointLedgerService {
      */
     @Transactional
     public boolean refundItemIdempotently(Long userId, Long taskItemId, int points, String idempotencyKey) {
-        return refundItemIdempotently(userId, taskItemId, points, idempotencyKey, null);
+        return refundItemIdempotently(userId, taskItemId, points, idempotencyKey, null, LedgerContext.NONE);
     }
 
     @Transactional
     public boolean refundItemIdempotently(Long userId, Long taskItemId, int points,
                                           String idempotencyKey, String customDetail) {
+        return refundItemIdempotently(userId, taskItemId, points, idempotencyKey, customDetail, LedgerContext.NONE);
+    }
+
+    @Transactional
+    public boolean refundItemIdempotently(Long userId, Long taskItemId, int points,
+                                          String idempotencyKey, String customDetail,
+                                          LedgerContext context) {
         if (ledgerExists(idempotencyKey)) {
             return false;
         }
@@ -151,18 +169,25 @@ public class PointLedgerService {
         String detail = (customDetail != null && !customDetail.isBlank())
                 ? customDetail
                 : "任务失败/取消退款 " + delta + " 积分";
-        recordLedger(userId, delta, capped, "ITEM_REFUND", String.valueOf(taskItemId), idempotencyKey, detail);
+        recordLedger(userId, delta, capped, "ITEM_REFUND", String.valueOf(taskItemId), idempotencyKey, detail, context);
         return true;
     }
 
     @Transactional
     public boolean refundJobIdempotently(Long userId, String jobId, int points, String idempotencyKey) {
-        return refundJobIdempotently(userId, jobId, points, idempotencyKey, null);
+        return refundJobIdempotently(userId, jobId, points, idempotencyKey, null, LedgerContext.NONE);
     }
 
     @Transactional
     public boolean refundJobIdempotently(Long userId, String jobId, int points,
                                          String idempotencyKey, String customDetail) {
+        return refundJobIdempotently(userId, jobId, points, idempotencyKey, customDetail, LedgerContext.NONE);
+    }
+
+    @Transactional
+    public boolean refundJobIdempotently(Long userId, String jobId, int points,
+                                         String idempotencyKey, String customDetail,
+                                         LedgerContext context) {
         if (points <= 0 || ledgerExists(idempotencyKey)) {
             return false;
         }
@@ -175,7 +200,7 @@ public class PointLedgerService {
         String detail = (customDetail != null && !customDetail.isBlank())
                 ? customDetail
                 : "AI 任务失败/取消退款 " + delta + " 积分";
-        recordLedger(userId, delta, capped, "JOB_REFUND", jobId, idempotencyKey, detail);
+        recordLedger(userId, delta, capped, "JOB_REFUND", jobId, idempotencyKey, detail, context);
         return true;
     }
 
@@ -194,7 +219,9 @@ public class PointLedgerService {
                 .last("LIMIT " + safeLimit));
         return rows.stream()
                 .map(row -> new PointLedgerView(row.getId(), row.getChangePoints(), row.getBalanceAfter(),
-                        row.getAction(), row.getRefId(), row.getDetail(), row.getCreatedAt()))
+                        row.getAction(), row.getRefId(), row.getDetail(), row.getCreatedAt(),
+                        row.getFeature(), row.getStockName(), row.getMarket(), row.getSecid(),
+                        row.getConversationId(), row.getTaskId(), row.getContextTitle()))
                 .toList();
     }
 
@@ -221,6 +248,11 @@ public class PointLedgerService {
 
     private void recordLedger(Long userId, int changePoints, int balanceAfter, String action,
                               String refId, String idempotencyKey, String detail) {
+        recordLedger(userId, changePoints, balanceAfter, action, refId, idempotencyKey, detail, LedgerContext.NONE);
+    }
+
+    private void recordLedger(Long userId, int changePoints, int balanceAfter, String action,
+                              String refId, String idempotencyKey, String detail, LedgerContext context) {
         AiPointLedger ledger = new AiPointLedger();
         ledger.setUserId(userId);
         ledger.setChangePoints(changePoints);
@@ -229,6 +261,31 @@ public class PointLedgerService {
         ledger.setRefId(refId);
         ledger.setIdempotencyKey(idempotencyKey);
         ledger.setDetail(detail);
+        LedgerContext ctx = context == null ? LedgerContext.NONE : context;
+        ledger.setFeature(ctx.feature());
+        ledger.setStockName(ctx.stockName());
+        ledger.setMarket(ctx.market());
+        ledger.setSecid(ctx.secid());
+        ledger.setConversationId(ctx.conversationId());
+        ledger.setTaskId(ctx.taskId());
+        ledger.setContextTitle(ctx.contextTitle());
         ledgerMapper.insert(ledger);
+    }
+
+    /** 积分流水上下文：功能、标的与会话/任务关联（历史流水为空，不伪造链接）。 */
+    public record LedgerContext(String feature, String stockName, String market, String secid,
+                                Long conversationId, String taskId, String contextTitle) {
+        public static final LedgerContext NONE = new LedgerContext(null, null, null, null, null, null, null);
+    }
+
+    public static String jobFeatureLabel(String jobType) {
+        return switch (jobType == null ? "" : jobType) {
+            case "HOLDING_HEALTH" -> "持仓体检";
+            case "DISCOVERY_SCOPE" -> "主题范围";
+            case "DISCOVERY_RUN" -> "主题选股";
+            case "OVERVIEW_DIGEST" -> "资讯解读";
+            case "RESEARCH_RUN", "RESEARCH" -> "深度研报";
+            default -> "AI 任务";
+        };
     }
 }

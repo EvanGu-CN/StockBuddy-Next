@@ -156,20 +156,42 @@ public class AiProfileService {
     /** Test connectivity using only ciphertext forwarded to ai-engine; plaintext key never leaves Python. */
     public ConnectivityTestView test(Long userId, Long id) {
         AiProfile profile = requireOwned(userId, id);
+        return runLlmTest(profile.getApiBase(), profile.getModelName(), profile.getApiKeyCiphertext());
+    }
+
+    /**
+     * 未保存表单的即时连通性测试：先用 ai-engine 密封当前密钥，再复用同一探测端点；
+     * 不落库、不返回明文 Key，响应与日志仅含脱敏结果。
+     */
+    public ConnectivityTestView testDraft(Long userId, AiProfileRequest request) {
+        String providerName = normalizeRequired(request.providerName(), 64, "模型服务商");
+        String modelName = normalizeRequired(request.modelName(), 120, "模型名称");
+        String apiBase = normalizeApiBase(request.apiBase());
+        String rawKey = normalizeRequired(request.apiKey(), 512, "API Key");
+        SealedSecret sealed;
+        try {
+            sealed = sealKey(rawKey, providerName);
+        } catch (RuntimeException ex) {
+            return new ConnectivityTestView(false, 0L, "密钥加密服务不可用，请稍后重试", null, modelName);
+        }
+        return runLlmTest(apiBase, modelName, sealed.ciphertext());
+    }
+
+    private ConnectivityTestView runLlmTest(String apiBase, String modelName, String ciphertext) {
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("api_base", profile.getApiBase());
-        payload.put("model_name", profile.getModelName());
-        payload.put("api_key_ciphertext", profile.getApiKeyCiphertext());
+        payload.put("api_base", apiBase);
+        payload.put("model_name", modelName);
+        payload.put("api_key_ciphertext", ciphertext);
         Map<String, Object> result;
         try {
             result = aiEngineClient.testLlmProfile(payload);
         } catch (RuntimeException ex) {
-            return new ConnectivityTestView(false, 0L, "计算服务不可用：" + ex.getMessage(), null, profile.getModelName());
+            return new ConnectivityTestView(false, 0L, "计算服务不可用：" + ex.getMessage(), null, modelName);
         }
         boolean ok = Boolean.TRUE.equals(result != null ? result.get("ok") : null);
         long latencyMs = result != null && result.get("latencyMs") instanceof Number n ? n.longValue() : 0L;
         String message = result != null && result.get("message") != null ? String.valueOf(result.get("message")) : (ok ? "连接成功" : "连接失败");
-        String model = result != null && result.get("model") != null ? String.valueOf(result.get("model")) : profile.getModelName();
+        String model = result != null && result.get("model") != null ? String.valueOf(result.get("model")) : modelName;
         return new ConnectivityTestView(ok, latencyMs, message, null, model);
     }
 

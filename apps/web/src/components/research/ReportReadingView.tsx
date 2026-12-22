@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react'
 import type { ReportSection } from '../../api/types'
 import { EMPTY } from '../../lib/format'
-import { formatEvidenceSnippet, formatPageSection } from '../../lib/evidenceLabels'
+import { formatEvidenceSnippet } from '../../lib/evidenceLabels'
 import {
   buildCitationRegistry,
+  formatReportCitationLocation,
+  formatReportCitationSource,
+  formatReportCitationTitle,
+  normalizeReportMarkdown,
   parseCitations,
-  shortCitationUid,
   sourceTypeLabel,
   splitReportSections,
 } from '../../lib/reportReading'
@@ -27,7 +30,8 @@ export default function ReportReadingView({
   const [openCitation, setOpenCitation] = useState<string | null>(null)
   const [hideCitations, setHideCitations] = useState(false)
 
-  const sections: ReportSection[] = useMemo(() => splitReportSections(markdown), [markdown])
+  const displayMarkdown = useMemo(() => normalizeReportMarkdown(markdown), [markdown])
+  const sections: ReportSection[] = useMemo(() => splitReportSections(displayMarkdown), [displayMarkdown])
   const rawCitations = useMemo(() => parseCitations(citationsJson), [citationsJson])
   const { indexMap, metaMap, orderedCitations } = useMemo(
     () => buildCitationRegistry(markdown, rawCitations),
@@ -65,7 +69,7 @@ export default function ReportReadingView({
                 {sourceTypeLabel(activeCitation.sourceType, activeCitation.chunkUid)}
               </span>
               <span className="font-semibold text-fg">
-                {activeCitation.title || activeCitation.sectionPath || shortCitationUid(activeCitation.chunkUid)}
+                {formatReportCitationTitle(activeCitation)}
               </span>
               {activeCitation.asOf && (
                 <span className="num text-fg-muted">{activeCitation.asOf}</span>
@@ -131,8 +135,7 @@ export default function ReportReadingView({
             {orderedCitations.map((citation) => {
               const isOpen = openCitation === citation.chunkUid
               const typeLabel = sourceTypeLabel(citation.sourceType, citation.chunkUid)
-              const displayTitle =
-                citation.title || citation.sectionPath || shortCitationUid(citation.chunkUid)
+              const displayTitle = formatReportCitationTitle(citation)
               return (
                 <div
                   key={citation.chunkUid}
@@ -162,12 +165,16 @@ export default function ReportReadingView({
                   </button>
                   {isOpen && (
                     <div className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-xs text-fg-muted">
-                      {citation.title && <div>来源：<span className="text-fg">{citation.title}</span></div>}
+                      <div>来源：<span className="text-fg">{formatReportCitationSource(citation)}</span></div>
                       {citation.asOf && <div>报告/时点：<span className="num text-fg">{citation.asOf}</span></div>}
-                      <div>位置：{formatPageSection(citation.pageNo, citation.sectionPath)}</div>
-                      {citation.snippet && (
+                      <div>位置：{formatReportCitationLocation(citation)}</div>
+                      {citation.snippet ? (
                         <div className="rounded bg-surface px-2.5 py-2 leading-relaxed text-fg">
                           {formatEvidenceSnippet(citation.snippet)}
+                        </div>
+                      ) : (
+                        <div className="rounded bg-surface px-2.5 py-2 leading-relaxed text-fg-muted">
+                          历史版本未保存原文摘要，可在资料库检索该文档原文。
                         </div>
                       )}
                       {citation.url && /^https?:\/\//i.test(citation.url) ? (

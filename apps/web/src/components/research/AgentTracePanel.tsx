@@ -1,4 +1,14 @@
 import type { AgentRoleTrace, AgentTrace } from '../../api/types'
+import { formatEvidenceSnippet } from '../../lib/evidenceLabels'
+import { cleanReportSummary } from '../../lib/research'
+
+/**
+ * 协作记录正文来自 Worker 的原始输出，可能带 `[fund:…]`、`[quote:…]` 等内部引用标记；
+ * 展示前复用摘要清洗逻辑，主视图不出现裸哈希或英文枚举（P1-06）。
+ */
+function friendlyTraceText(raw: string): string {
+  return formatEvidenceSnippet(cleanReportSummary(raw))
+}
 
 function parseTrace(raw: string | null | undefined): AgentTrace | null {
   if (raw == null || typeof raw !== 'string' || raw.trim() === '') {
@@ -68,7 +78,9 @@ function RoleCard({ role }: { role: AgentRoleTrace }) {
         ) : null}
       </div>
       {summary !== '' && (
-        <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-fg-muted">{summary}</p>
+        <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-fg-muted">
+          {friendlyTraceText(summary)}
+        </p>
       )}
       {steps.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1">
@@ -103,7 +115,7 @@ function RoleCard({ role }: { role: AgentRoleTrace }) {
           }
         >
           {role.role === 'moderator' ? '缺口：' : '单角色视角缺口：'}
-          {gaps.join('；')}
+          {gaps.map((gap) => friendlyTraceText(gap)).join('；')}
         </div>
       )}
     </div>
@@ -153,7 +165,7 @@ export default function AgentTracePanel({ traceJson }: { traceJson?: string | nu
         remainingGaps.length > 0 ? (
           <div className="mt-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
             <span className="font-semibold">团队全局剩余缺口：</span>
-            {remainingGaps.join('；')}
+            {remainingGaps.map((gap) => friendlyTraceText(gap)).join('；')}
           </div>
         ) : (
           <div className="mt-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">

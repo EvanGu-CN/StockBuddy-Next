@@ -61,4 +61,10 @@ public class AiProfileController {
     public ApiResponse<ConnectivityTestView> test(@PathVariable Long id) {
         return ApiResponse.ok(aiProfileService.test(UserContext.requireUserId(), id));
     }
+
+    /** 未保存表单的即时测试连接：不落库，仅返回中文探测结果。 */
+    @PostMapping("/test")
+    public ApiResponse<ConnectivityTestView> testDraft(@Valid @RequestBody AiProfileRequest request) {
+        return ApiResponse.ok(aiProfileService.testDraft(UserContext.requireUserId(), request));
+    }
 }

@@ -196,7 +196,10 @@ class ResearchLibraryControllerTest {
         assertThat(markdown).contains("| bear | 46.9 | 25 | 悲观假设 |");
         assertThat(markdown).contains("| bull | 74.88 | 25 | 乐观假设 |");
         assertThat(markdown).contains("## 证据引用（2 条）");
-        assertThat(markdown).contains("chunk_uid rag-1");
+        // P1-06：下载口径与页面一致，内部 chunk_uid 与英文枚举不得出现在导出文件
+        assertThat(markdown).doesNotContain("chunk_uid");
+        assertThat(markdown).doesNotContain("rag-1");
+        assertThat(markdown).doesNotContain("FUNDAMENTALS");
         assertThat(markdown).contains("https://example.com/notice");
         assertThat(markdown).contains("归因：候选 12 条，返回 2 条");
         assertThat(markdown).contains("## Stage 1 纪要（原文）");

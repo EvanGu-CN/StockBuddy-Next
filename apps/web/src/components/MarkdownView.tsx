@@ -2,8 +2,8 @@ import { Fragment, useMemo, type ReactNode } from 'react'
 import {
   CITATION_BRACKET_SCAN_RE,
   CITATION_UID_LIKE_RE,
-  shortCitationUid,
   sourceTypeLabel,
+  translateSourceEnums,
 } from '../lib/reportReading'
 
 export interface CitationMetaHint {
@@ -53,12 +53,14 @@ function buildTooltip(
   index: number | undefined,
   meta?: CitationMetaHint,
 ): string {
-  const prefix = index !== undefined ? `[${index}] ` : ''
+  const prefix = index !== undefined ? `[${index}]：` : ''
   const label = sourceTypeLabel(meta?.sourceType, uid)
-  const parts = [label]
-  if (meta?.asOf) parts.push(meta.asOf)
-  if (meta?.title) parts.push(meta.title)
-  return `${prefix}${parts.join(' · ')}（${shortCitationUid(uid)}）`
+  const title = (meta?.title ?? '').trim()
+  const headline = title !== '' && title !== 'RAG 片段' ? title : label
+  if (meta?.asOf && title !== '') {
+    return `${prefix}${headline} · ${meta.asOf}`
+  }
+  return `${prefix}${headline}`
 }
 
 function renderInline(
@@ -68,6 +70,7 @@ function renderInline(
   citationMetaMap?: ReadonlyMap<string, CitationMetaHint>,
   hideCitations?: boolean,
   streaming?: boolean,
+  allowBold = true,
 ): ReactNode[] {
   const baseText = streaming ? text.replace(TRAILING_PARTIAL_CITATION_RE, '') : text
   const cleaned = hideCitations
@@ -115,10 +118,18 @@ function renderInline(
           {token.slice(1, -1)}
         </span>,
       )
-    } else if (token.startsWith('**') && token.endsWith('**')) {
+    } else if (allowBold && token.startsWith('**') && token.endsWith('**')) {
       parts.push(
         <strong key={`b-${key++}`} className="font-semibold text-fg">
-          {token.slice(2, -2)}
+          {renderInline(
+            token.slice(2, -2),
+            onCitationClick,
+            citationIndexMap,
+            citationMetaMap,
+            hideCitations,
+            streaming,
+            false,
+          )}
         </strong>,
       )
     } else if (token.startsWith('`') && token.endsWith('`')) {
@@ -155,7 +166,8 @@ function renderInline(
         parts.push(<Fragment key={`br-${key++}`}>{token}</Fragment>)
       } else if (!hideCitations) {
         const index = citationIndexMap?.get(uid)
-        const displayText = index !== undefined ? String(index) : shortCitationUid(uid)
+        const displayText =
+          index !== undefined ? String(index) : sourceTypeLabel(citationMetaMap?.get(uid)?.sourceType, uid)
         const tooltip = buildTooltip(uid, index, citationMetaMap?.get(uid))
         if (onCitationClick !== undefined) {
           parts.push(
@@ -222,9 +234,9 @@ export default function MarkdownView({
     [citationIndexMap, content],
   )
   const inline = (text: string) =>
-    renderInline(text, onCitationClick, effectiveIndexMap, citationMetaMap, hideCitations, streaming)
+    renderInline(translateSourceEnums(text), onCitationClick, effectiveIndexMap, citationMetaMap, hideCitations, streaming)
 
-  const lines = content.replace(/\r\n/g, '\n').split('\n')
+  const lines = translateSourceEnums(content).replace(/\r\n/g, '\n').split('\n')
   const blocks: ReactNode[] = []
   let i = 0
   let key = 0

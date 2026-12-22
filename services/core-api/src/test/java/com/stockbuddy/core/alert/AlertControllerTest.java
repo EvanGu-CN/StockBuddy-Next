@@ -104,6 +104,49 @@ class AlertControllerTest {
     }
 
     @Test
+    void demoAlertsAreExcludedFromInboxAndUnreadCount() throws Exception {
+        Auth auth = registerAndLogin("alert_demo");
+        Long userId = userIdOf(auth.username());
+        seedAlert(userId, "price:3:buy:1:2026-12-22");
+        Alert demo = new Alert();
+        demo.setUserId(userId);
+        demo.setStockId(1L);
+        demo.setStockName("腾讯控股");
+        demo.setMarket("HK_STOCK");
+        demo.setSecid("116.00700");
+        demo.setCategory("NEAR_PRICE");
+        demo.setSeverity("INFO");
+        demo.setEventKey("demo:near:" + userId + ":116.00700");
+        demo.setTitle("【示例数据】腾讯控股接近买1预警");
+        demo.setSummary("示例提醒不应占用未读");
+        demo.setIsDemo(true);
+        demo.setCreatedAt(LocalDateTime.now());
+        alertMapper.insert(demo);
+
+        mockMvc.perform(get("/api/v2/alerts/unread-count")
+                        .header("Authorization", "Bearer " + auth.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.unreadCount").value(1));
+        mockMvc.perform(get("/api/v2/alerts?unreadOnly=true")
+                        .header("Authorization", "Bearer " + auth.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].eventKey").doesNotExist());
+        mockMvc.perform(get("/api/v2/alerts")
+                        .header("Authorization", "Bearer " + auth.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].title").value("中国平安 买1档已触发"));
+        mockMvc.perform(post("/api/v2/alerts/read-all")
+                        .header("Authorization", "Bearer " + auth.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.marked").value(1));
+        mockMvc.perform(get("/api/v2/alerts/unread-count")
+                        .header("Authorization", "Bearer " + auth.token()))
+                .andExpect(jsonPath("$.data.unreadCount").value(0));
+    }
+
+    @Test
     void crossUserAlertReadIsNotFound() throws Exception {
         Auth owner = registerAndLogin("alert_owner");
         Long alertId = seedAlert(userIdOf(owner.username()), "price:2:buy:1:2026-12-04");

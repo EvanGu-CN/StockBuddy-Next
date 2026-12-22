@@ -319,7 +319,7 @@ class ResearchRunner:
 
         citations = [{
             "chunk_uid": hit.get("chunk_uid"),
-            "title": hit.get("document_title") or hit.get("title") or hit.get("file_name"),
+            "title": _citation_title(hit),
             "source_type": hit.get("source_type"),
             "as_of": hit.get("as_of"),
             "url": hit.get("source_url") or hit.get("url"),
@@ -538,6 +538,18 @@ class ResearchRunner:
             for item in calculations:
                 lines.append(f"- {item.get('expression')} = {item.get('result')}")
         return "\n".join(lines)
+
+
+def _citation_title(hit: dict[str, Any]) -> str | None:
+    """Friendly document title for citations; never fall back to a bare ``RAG 片段``."""
+    raw = str(hit.get("document_title") or hit.get("title") or hit.get("file_name") or "").strip()
+    if raw and raw not in ("RAG 片段", "内部资料"):
+        return raw
+    as_of = str(hit.get("as_of") or "").strip() or "日期未标注"
+    page_no = hit.get("page_no")
+    if page_no is not None:
+        return f"资料库文档（{as_of}，第 {page_no} 页）"
+    return f"资料库文档（{as_of}）"
 
 
 def _source_label(hit: dict[str, Any]) -> str:

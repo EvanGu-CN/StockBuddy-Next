@@ -65,4 +65,10 @@ public class SearchProfileController {
     public ApiResponse<ConnectivityTestView> test(@PathVariable Long id) {
         return ApiResponse.ok(searchProfileService.test(UserContext.requireUserId(), id));
     }
+
+    /** 未保存表单的即时测试连接：不落库，仅返回中文探测结果。 */
+    @PostMapping("/test")
+    public ApiResponse<ConnectivityTestView> testDraft(@Valid @RequestBody SearchProfileRequest request) {
+        return ApiResponse.ok(searchProfileService.testDraft(UserContext.requireUserId(), request));
+    }
 }

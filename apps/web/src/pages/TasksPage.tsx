@@ -61,10 +61,10 @@ function TraceChip({ traceId }: { traceId: string }) {
 }
 
 function progressBarClass(status: string): string {
-  if (status === 'ERROR' || status === 'FAILED') return 'bg-bad'
-  if (status === 'CANCELLED') return 'bg-fg-subtle'
-  if (status === 'PARTIAL') return 'bg-warn'
-  if (status === 'DONE' || status === 'SUCCEEDED') return 'bg-ok'
+  if (status === 'ERROR' || status === 'FAILED') return 'bg-danger'
+  if (status === 'CANCELLED') return 'bg-fg-muted/50'
+  if (status === 'PARTIAL') return 'bg-warning'
+  if (status === 'DONE' || status === 'SUCCEEDED') return 'bg-success'
   return 'bg-info'
 }
 
@@ -306,7 +306,7 @@ export default function TasksPage() {
         if (refunded > 0) {
           return (
             <span className="num whitespace-nowrap text-xs text-fg">
-              {net} <span className="text-[10px] text-ok">（已退 {refunded}）</span>
+              {net} <span className="text-[10px] text-success">（已退 {refunded}）</span>
             </span>
           )
         }
@@ -614,14 +614,12 @@ export default function TasksPage() {
               <div className="space-y-2">
                 <h3 className="text-sm font-bold text-white">批次子任务</h3>
                 <div className="overflow-x-auto rounded-xl border border-line">
-                  <table className="w-full min-w-[920px] text-center text-xs">
+                  <table className="w-full min-w-[760px] text-center text-xs">
                     <thead className="border-b border-line bg-surface text-[11px] uppercase tracking-wider text-fg-muted">
                       <tr>
                         <th className="whitespace-nowrap px-3 py-2.5 text-center">标的</th>
                         <th className="whitespace-nowrap px-3 py-2.5 text-center">状态</th>
                         <th className="whitespace-nowrap px-3 py-2.5 text-center">角色</th>
-                        <th className="whitespace-nowrap px-3 py-2.5 text-center">模型</th>
-                        <th className="whitespace-nowrap px-3 py-2.5 text-center">令牌(入/出)</th>
                         <th className="whitespace-nowrap px-3 py-2.5 text-center">耗时</th>
                         <th className="whitespace-nowrap px-3 py-2.5 text-center">积分</th>
                         <th className="min-w-[200px] whitespace-nowrap px-3 py-2.5 text-left">错误原因</th>
@@ -642,8 +640,6 @@ export default function TasksPage() {
                             <span className={`pill whitespace-nowrap ${statusTone(item.status)}`}>{taskStatusLabel(item.status)}</span>
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg-muted">{roleLabel(item.singleflightRole)}</td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg-muted">{item.modelUsed ?? EMPTY}</td>
-                          <td className="num whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">{tokenText(item)}</td>
                           <td className="num whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">{formatDurationMs(item.latencyMs) ?? EMPTY}</td>
                           <td className="num whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">
                             {item.refunded === true ? (
@@ -684,6 +680,18 @@ export default function TasksPage() {
                     </tbody>
                   </table>
                 </div>
+                <details className="rounded-xl border border-line bg-surface/50 px-3 py-2 text-[11px] text-fg-muted">
+                  <summary className="cursor-pointer select-none hover:text-fg">技术详情（模型与令牌消耗）</summary>
+                  <div className="mt-2 space-y-1">
+                    {detail.batch.items.map((item) => (
+                      <div key={`tech-${item.subTaskId}`} className="flex flex-wrap gap-x-2">
+                        <span className="text-fg">{item.stockName}</span>
+                        <span>模型 {item.modelUsed ?? EMPTY}</span>
+                        <span className="num">令牌(入/出) {tokenText(item)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
               </div>
             )}
 

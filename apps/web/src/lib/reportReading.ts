@@ -1,4 +1,5 @@
 import type { ReportSection } from '../api/types'
+import { formatPageSection } from './evidenceLabels.ts'
 
 /**
  * 按原始 `##` 二级标题拆分研报章节，完整保留每个章节的标题与顺序，
@@ -60,6 +61,108 @@ export function splitReportSections(markdown: string): ReportSection[] {
   return sections
 }
 
+export const SOURCE_ENUM_LABELS: Record<string, string> = {
+  FUNDAMENTALS: '财报数据',
+  EXTERNAL_WEB: '联网资料',
+  ANNOUNCEMENT: '公告',
+  DIVIDEND: '分红记录',
+  VALUATION_HISTORY: '历史估值',
+  QUOTE: '实时行情',
+  RAG: '资料库',
+  FX: '汇率',
+  TASK: '任务资料',
+  FILED: '官方披露',
+  FILED_FACT: '官方披露',
+  OFFICIAL_DISCLOSURE: '官方披露',
+  USER_DOC: '内部资料',
+  EXTERNAL: '联网资料',
+  EXTERNAL_UNVERIFIED: '待核实',
+  UNVERIFIED: '待核实',
+}
+
+const SOURCE_ENUM_RE = new RegExp(`\\b(${Object.keys(SOURCE_ENUM_LABELS).join('|')})\\b`, 'g')
+
+const UNCERTAINTY_ENUM_LABELS: Record<string, string> = {
+  LOW: '低',
+  MEDIUM: '中',
+  HIGH: '高',
+  VERY_HIGH: '极高',
+}
+
+const SCENARIO_ENUM_LABELS: Record<string, string> = {
+  BEAR: '悲观',
+  BASE: '中性',
+  BULL: '乐观',
+}
+
+const PERIOD_ENUM_LABELS: Record<string, string> = {
+  Q1: '一季报',
+  Q2: '中报',
+  Q3: '三季报',
+  H1: '中报',
+  H2: '下半年',
+  FY: '年报',
+}
+
+const SCENARIO_ENUM_RE = /\b(bear|base|bull)\b/gi
+const PERIOD_ENUM_RE = /\b(Q1|Q2|Q3|H1|H2|FY)\b/g
+const CURRENCY_ENUM_LABELS: Record<string, string> = { CNY: '人民币', HKD: '港元', USD: '美元' }
+const PERIOD_CURRENCY_RE = /\((Q1|Q2|Q3|H1|FY),\s*(CNY|HKD|USD)\)/g
+
+/** 将英文证据/口径枚举映射为中文（P1-06/P2-03），避免主视图出现内部枚举。 */
+export function translateSourceEnums(text: string): string {
+  if (!text) return text ?? ''
+  const withUncertainty = text.replace(
+    /不确定性(\s*[：:]\s*|\s*[为是]\s*|\s*)(LOW|MEDIUM|HIGH|VERY_HIGH)\b/g,
+    (_, connector: string, level: string) => {
+      const label = UNCERTAINTY_ENUM_LABELS[level] ?? level
+      const prefix = connector.includes('为') ? '为' : connector.includes('是') ? '是' : '：'
+      return `不确定性${prefix}${label}`
+    },
+  )
+  return withUncertainty
+    .replace(PERIOD_CURRENCY_RE, (_, period: string, currency: string) =>
+      `（${PERIOD_ENUM_LABELS[period] ?? period}，${CURRENCY_ENUM_LABELS[currency] ?? currency}）`)
+    .replace(SCENARIO_ENUM_RE, (token) => SCENARIO_ENUM_LABELS[token.toUpperCase()] ?? token)
+    .replace(PERIOD_ENUM_RE, (token) => PERIOD_ENUM_LABELS[token] ?? token)
+    .replace(SOURCE_ENUM_RE, (token) => SOURCE_ENUM_LABELS[token] ?? token)
+}
+
+/** 剥离历史标题中的内部 secid 前缀：`1.601318 财报快照` → `601318 财报快照`。 */
+export function stripInternalSecidPrefix(text: string): string {
+  return text.replace(/^(?:[012]|116)\.(\d{5,6})\s+/, '$1 ')
+}
+
+/** 去掉旧版报告正文末尾的裸编号「证据与引用」附录，由底部引用列表与正文角标承接。 */
+export function stripLegacyEvidenceSection(markdown: string): string {
+  const lines = (markdown ?? '').split(/\r?\n/)
+  const kept: string[] = []
+  let skipping = false
+  for (const line of lines) {
+    const heading = /^##\s+(.*)$/.exec(line.trim())
+    if (heading !== null) {
+      const title = heading[1].trim()
+      skipping = title === '证据与引用' || title === '证据引用'
+    }
+    if (!skipping) {
+      kept.push(line)
+    }
+  }
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/** 展示层报告正文清洗：去除旧附录与英文枚举，保留原始 Markdown 供“查看原始文本”。 */
+export function normalizeReportMarkdown(markdown: string): string {
+  return translateSourceEnums(stripLegacyEvidenceSection(markdown))
+}
+
+function looksLikeInternalUid(text: string): boolean {
+  const value = text.trim()
+  if (value === '') return true
+  if (value === 'RAG 片段' || value === '内部资料') return true
+  return CITATION_UID_LIKE_RE.test(value) || /^[0-9a-f]{12,}/i.test(value)
+}
+
 export interface ReportCitation {
   chunkUid: string
   pageNo: number | null
@@ -107,6 +210,103 @@ export function shortCitationUid(uid: string): string {
     return `${longHex[1]}…${longHex[2] ?? ''}`
   }
   return uid.length > 20 ? `${uid.slice(0, 12)}…${uid.slice(-4)}` : uid
+}
+
+/**
+ * 引用条目的主视图标题（P1-06）：
+ * 优先真实文档名；旧 RAG 数据缺失文档名时给出「资料库文档（日期，第 N 页）」可区分标题，
+ * 绝不直接展示 `RAG 片段` 或内部 chunk_uid/哈希。
+ */
+export function formatReportCitationTitle(citation: ReportCitation): string {
+  const title = stripInternalSecidPrefix((citation.title ?? '').trim())
+  if (title !== '' && !looksLikeInternalUid(title)) {
+    return translateSourceEnums(title)
+  }
+  const uid = (citation.chunkUid ?? '').trim()
+  const date = (citation.asOf ?? '').trim() || '日期未标注'
+  const page = citation.pageNo !== null ? `第 ${citation.pageNo} 页` : null
+  const pageFromUid = /-p(\d+)-[ct]\d+$/i.exec(uid)?.[1]
+  const pageLabel = page ?? (pageFromUid !== undefined ? `第 ${Number(pageFromUid)} 页` : null)
+  const location = pageLabel !== null ? `${date}，${pageLabel}` : date
+  if (uid.startsWith('fund:')) {
+    return `财报快照（${date}）`
+  }
+  if (uid.startsWith('quote:')) {
+    return '实时行情快照'
+  }
+  if (uid.startsWith('fx:')) {
+    return '参考汇率快照'
+  }
+  if (uid.startsWith('valhist:')) {
+    return `历史估值分位（${date}）`
+  }
+  if (uid.startsWith('div:')) {
+    return `分红记录（${date}）`
+  }
+  if (uid.startsWith('ann:')) {
+    return `公司公告（${date}）`
+  }
+  if (
+    uid.startsWith('rag:') ||
+    uid.startsWith('doc:') ||
+    /-p\d+-[ct]\d+$/i.test(uid) ||
+    citation.sourceType?.toUpperCase() === 'RAG' ||
+    citation.sourceType?.toUpperCase() === 'DEEP_RESEARCH'
+  ) {
+    return `资料库文档（${location}）`
+  }
+  const section = (citation.sectionPath ?? '').trim()
+  if (section !== '' && !looksLikeInternalUid(section)) {
+    return translateSourceEnums(section)
+  }
+  return sourceTypeLabel(citation.sourceType, uid)
+}
+
+const CITATION_SOURCE_LABELS: Record<string, string> = {
+  FUNDAMENTALS: '财报数据',
+  QUOTE: '实时行情',
+  VALUATION_HISTORY: '历史估值分位',
+  DIVIDEND: '分红记录',
+  ANNOUNCEMENT: '公司公告',
+  EXTERNAL_WEB: '联网资料',
+  RAG: '内部资料库',
+  DEEP_RESEARCH: '内部资料库',
+  FX: '参考汇率',
+}
+
+/**
+ * 引用「来源」的中文口径（P1-06）：只给类别名，真实文档名由标题行承担；
+ * 历史数据缺少文档名时也绝不回退成 `RAG 片段` 这类工程词。
+ */
+export function formatReportCitationSource(citation: ReportCitation): string {
+  const uid = (citation.chunkUid ?? '').trim().toLowerCase()
+  const sourceType = (citation.sourceType ?? '').trim().toUpperCase()
+  if (sourceType !== '' && CITATION_SOURCE_LABELS[sourceType] !== undefined) {
+    return CITATION_SOURCE_LABELS[sourceType]
+  }
+  if (uid.startsWith('fund:')) return '财报数据'
+  if (uid.startsWith('quote:')) return '实时行情'
+  if (uid.startsWith('valhist:')) return '历史估值分位'
+  if (uid.startsWith('div:')) return '分红记录'
+  if (uid.startsWith('ann:')) return '公司公告'
+  if (uid.startsWith('fx:')) return '参考汇率'
+  if (uid.startsWith('web:') || uid.startsWith('fetched:')) return '联网资料'
+  if (uid.startsWith('rag:') || uid.startsWith('doc:') || /-p\d+-[ct]\d+$/i.test(uid)) {
+    return '内部资料库'
+  }
+  return '公开资料'
+}
+
+/**
+ * 引用「位置」的中文口径（P1-06）：`sectionPath` 只接受可读章节名，
+ * `RAG 片段` 之类内部标记退回页码展示，避免出现“位置：RAG 片段”。
+ */
+export function formatReportCitationLocation(citation: ReportCitation): string {
+  const section = (citation.sectionPath ?? '').trim()
+  const usable = section !== '' && !looksLikeInternalUid(section)
+  const pageFromUid = /-p(\d+)-[ct]\d+$/i.exec((citation.chunkUid ?? '').trim())?.[1]
+  const pageNo = citation.pageNo ?? (pageFromUid !== undefined ? Number(pageFromUid) : null)
+  return formatPageSection(pageNo, usable ? section : null)
 }
 
 export function buildCitationRegistry(

@@ -46,6 +46,7 @@ public class AlertService {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         List<Alert> rows = alertMapper.selectList(new LambdaQueryWrapper<Alert>()
                 .eq(Alert::getUserId, userId)
+                .eq(Alert::getIsDemo, false)
                 .isNull(unreadOnly, Alert::getReadAt)
                 .orderByDesc(Alert::getCreatedAt)
                 .orderByDesc(Alert::getId)

@@ -20,6 +20,7 @@ import java.util.Map;
 public record PortfolioSummaryView(
         String fxNote,
         LocalDateTime asOf,
+        String quotesAsOf,
         List<CurrencySummaryView> currencies,
         BigDecimal referenceFxRate,
         String referenceFxPair,
@@ -43,13 +44,13 @@ public record PortfolioSummaryView(
     }
 
     public PortfolioSummaryView(String fxNote, LocalDateTime asOf, List<CurrencySummaryView> currencies) {
-        this(fxNote, asOf, currencies, null, null, null, null, Map.of());
+        this(fxNote, asOf, null, currencies, null, null, null, null, Map.of());
     }
 
     public PortfolioSummaryView(String fxNote, LocalDateTime asOf, List<CurrencySummaryView> currencies,
                                 BigDecimal referenceFxRate, String referenceFxPair,
                                 String referenceFxAsOf, Boolean referenceFxStale) {
-        this(fxNote, asOf, currencies, referenceFxRate, referenceFxPair, referenceFxAsOf,
+        this(fxNote, asOf, null, currencies, referenceFxRate, referenceFxPair, referenceFxAsOf,
                 referenceFxStale, Map.of());
     }
 }

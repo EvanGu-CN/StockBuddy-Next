@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockbuddy.core.common.BusinessException;
 import com.stockbuddy.core.common.ErrorCode;
+import com.stockbuddy.core.common.ReportTextSanitizer;
 import com.stockbuddy.core.common.MarketValidator;
 import com.stockbuddy.core.domain.entity.AiValuation;
 import com.stockbuddy.core.domain.entity.ResearchReport;
@@ -157,7 +158,7 @@ public class ResearchLibraryService {
         report.setSecid(request.secid());
         report.setSourceType(sourceType);
         report.setTitle(request.title().trim());
-        report.setSummary(truncate(request.summary(), 500));
+        report.setSummary(truncate(ReportTextSanitizer.cleanSummary(request.summary()), 500));
         report.setReportMarkdown(content);
         report.setSanitizedHtml(sanitizer.sanitize(content));
         report.setCitationsJson(request.citationsJson());
@@ -205,7 +206,7 @@ public class ResearchLibraryService {
                 .findFirst()
                 .orElse(revisions.isEmpty() ? null : revisions.get(revisions.size() - 1).revisionNo());
         return new ResearchReportDetail(report.getId(), report.getSourceType(), report.getMethodType(),
-                report.getTitle(), report.getSummary(), report.getMarket(), report.getSecid(),
+                report.getTitle(), ReportTextSanitizer.cleanSummary(report.getSummary()), report.getMarket(), report.getSecid(),
                 report.getStatus(), report.getCurrentRevisionId(), currentNo, report.getReportMarkdown(),
                 report.getSanitizedHtml(), report.getCitationsJson(), report.getAgentTraceJson(),
                 revisions, report.getCreatedAt());
@@ -227,7 +228,8 @@ public class ResearchLibraryService {
         ensureRevisionOne(report);
         int revisionNo = revisionMapper.maxRevisionNo(reportId);
         String filename = "research-report-" + reportId + "-rev" + Math.max(revisionNo, 1) + ".md";
-        return new DownloadPayload(filename, report.getReportMarkdown().getBytes(StandardCharsets.UTF_8));
+        String export = ReportTextSanitizer.exportMarkdown(report.getReportMarkdown(), report.getCitationsJson());
+        return new DownloadPayload(filename, export.getBytes(StandardCharsets.UTF_8));
     }
 
     @Transactional
@@ -337,10 +339,10 @@ public class ResearchLibraryService {
             int index = 1;
             for (CitationRow row : citations) {
                 md.append(index++).append(". ")
-                        .append('[').append(orDash(row.sourceType())).append(" / ").append(orDash(row.trustLevel()))
+                        .append('[').append(orDash(ReportTextSanitizer.translateEnums(row.sourceType())))
+                        .append(" / ").append(orDash(ReportTextSanitizer.translateEnums(row.trustLevel())))
                         .append(row.cited() ? " / 模型已引用" : "").append("] ")
-                        .append(cell(row.title())).append(" — ").append(orDash(row.asOf()))
-                        .append(" — chunk_uid ").append(orDash(row.chunkUid())).append('\n');
+                        .append(cell(row.title())).append(" — ").append(orDash(row.asOf())).append('\n');
                 if (row.note() != null && !row.note().isBlank()) {
                     md.append("   - 引用说明：").append(cell(row.note())).append('\n');
                 }
@@ -357,7 +359,9 @@ public class ResearchLibraryService {
 
         md.append("## Stage 1 纪要（原文）\n\n");
         String memo = valuation.getFullReportMd();
-        md.append(memo == null || memo.isBlank() ? "该估值未保留 Stage 1 纪要。\n" : memo.strip() + "\n");
+        md.append(memo == null || memo.isBlank()
+                ? "该估值未保留 Stage 1 纪要。\n"
+                : ReportTextSanitizer.exportMarkdown(memo.strip(), valuation.getCitationsJson()) + "\n");
         return md.toString();
     }
 
@@ -550,7 +554,7 @@ public class ResearchLibraryService {
                 report.getSourceType() == null ? "DEEP_RESEARCH" : report.getSourceType(),
                 report.getTitle() == null || report.getTitle().isBlank()
                         ? fallbackMarket + displayCode + " 投研报告" : report.getTitle(),
-                report.getSummary(), report.getMarket(), report.getSecid(),
+                ReportTextSanitizer.cleanSummary(report.getSummary()), report.getMarket(), report.getSecid(),
                 report.getStatus() == null ? "ACTIVE" : report.getStatus(),
                 revisionCount == 0 ? null : revisionCount, revisionCount, false, report.getCreatedAt());
     }

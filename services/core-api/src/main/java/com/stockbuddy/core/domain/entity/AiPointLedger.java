@@ -28,5 +28,19 @@ public class AiPointLedger {
 
     private String detail;
 
+    private String feature;
+
+    private String stockName;
+
+    private String market;
+
+    private String secid;
+
+    private Long conversationId;
+
+    private String taskId;
+
+    private String contextTitle;
+
     private LocalDateTime createdAt;
 }

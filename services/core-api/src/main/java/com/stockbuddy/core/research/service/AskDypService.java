@@ -9,8 +9,10 @@ import com.stockbuddy.core.common.ErrorCode;
 import com.stockbuddy.core.common.MarketValidator;
 import com.stockbuddy.core.domain.entity.ResearchConversation;
 import com.stockbuddy.core.domain.entity.ResearchMessage;
+import com.stockbuddy.core.domain.entity.Stock;
 import com.stockbuddy.core.domain.mapper.ResearchConversationMapper;
 import com.stockbuddy.core.domain.mapper.ResearchMessageMapper;
+import com.stockbuddy.core.domain.mapper.StockMapper;
 import com.stockbuddy.core.research.client.AskDypStreamClient;
 import com.stockbuddy.core.research.domain.ConversationDetail;
 import com.stockbuddy.core.research.domain.ConversationView;
@@ -49,6 +51,7 @@ public class AskDypService {
 
     private final ResearchConversationMapper conversationMapper;
     private final ResearchMessageMapper messageMapper;
+    private final StockMapper stockMapper;
     private final AskDypStreamClient streamClient;
     private final PointLedgerService pointLedgerService;
     private final HtmlSanitizerService sanitizer;
@@ -63,6 +66,7 @@ public class AskDypService {
 
     public AskDypService(ResearchConversationMapper conversationMapper,
                          ResearchMessageMapper messageMapper,
+                         StockMapper stockMapper,
                          AskDypStreamClient streamClient,
                          PointLedgerService pointLedgerService,
                          HtmlSanitizerService sanitizer,
@@ -70,6 +74,7 @@ public class AskDypService {
                          ObjectMapper objectMapper) {
         this.conversationMapper = conversationMapper;
         this.messageMapper = messageMapper;
+        this.stockMapper = stockMapper;
         this.streamClient = streamClient;
         this.pointLedgerService = pointLedgerService;
         this.sanitizer = sanitizer;
@@ -173,19 +178,24 @@ public class AskDypService {
 
         String roundId = UUID.randomUUID().toString();
         boolean byok = "BYOK".equalsIgnoreCase(aiSource);
-        String convLabel = (conversation.getTitle() == null || conversation.getTitle().isBlank())
-                ? "会话 #" + conversationId
-                : conversation.getTitle() + " · 会话 #" + conversationId;
+        String stockName = lookupStockName(userId, conversation.getContextMarket(), conversation.getContextSecid());
+        String conversationTitle = conversation.getTitle() == null ? "" : conversation.getTitle().trim();
+        if (conversationTitle.length() > 80) {
+            conversationTitle = conversationTitle.substring(0, 80);
+        }
+        PointLedgerService.LedgerContext chargeContext = new PointLedgerService.LedgerContext(
+                "问段永平", stockName, conversation.getContextMarket(), conversation.getContextSecid(),
+                conversationId, null, conversationTitle);
         int charged = pointLedgerService.charge(userId, unitPoints, roundId,
                 "ASK_DYP_CHARGE:" + roundId, byok, "JOB_CHARGE",
-                "问段永平扣费 " + unitPoints + " 积分（" + convLabel + "）");
+                "问段永平扣费 " + unitPoints + " 积分", chargeContext);
 
         conversation.setUpdatedAt(LocalDateTime.now());
         conversationMapper.updateById(conversation);
 
         return new Round(userId, conversationId, userMessage.getId(), roundId, charged,
                 conversation.getContextMarket(), conversation.getContextSecid(), trimmed,
-                List.copyOf(history), byok ? "BYOK" : "SITE");
+                List.copyOf(history), byok ? "BYOK" : "SITE", stockName, conversationTitle);
     }
 
     /**
@@ -198,6 +208,7 @@ public class AskDypService {
         body.put("conversation_id", String.valueOf(round.conversationId()));
         body.put("market", round.market());
         body.put("secid", round.secid());
+        body.put("stock_name", round.stockName());
         body.put("question", round.question());
         body.put("history", round.history());
         body.put("ai_source", round.aiSource());
@@ -292,11 +303,14 @@ public class AskDypService {
     private void failRound(Round round, EventSink sink, String code, String message) {
         boolean refunded = false;
         if (round.charged() > 0) {
+            PointLedgerService.LedgerContext refundContext = new PointLedgerService.LedgerContext(
+                    "问段永平", round.stockName(), round.market(), round.secid(),
+                    round.conversationId(), null, round.conversationTitle());
             String reason = "PRICE_TIER_BLOCKED".equals(code)
-                    ? "问段永平本轮回复未保存，退回 " + round.charged() + " 积分（会话 #" + round.conversationId() + "）"
-                    : "问段永平生成失败，退回 " + round.charged() + " 积分（会话 #" + round.conversationId() + "）";
+                    ? "问段永平本轮回复未保存，已退回 " + round.charged() + " 积分"
+                    : "问段永平本轮未生成回答，已退回 " + round.charged() + " 积分";
             refunded = pointLedgerService.refundJobIdempotently(round.userId(), round.roundId(),
-                    round.charged(), "ASK_DYP_REFUND:" + round.roundId(), reason);
+                    round.charged(), "ASK_DYP_REFUND:" + round.roundId(), reason, refundContext);
         }
         if ("PRICE_TIER_BLOCKED".equals(code)) {
             persistBlockedNoticeIdempotently(round);
@@ -386,7 +400,21 @@ public class AskDypService {
     /** One charged round: everything {@link #streamRound} needs, plus the refund anchor. */
     public record Round(Long userId, Long conversationId, Long userMessageId, String roundId,
                         int charged, String market, String secid, String question,
-                        List<Map<String, String>> history, String aiSource) {
+                        List<Map<String, String>> history, String aiSource,
+                        String stockName, String conversationTitle) {
+    }
+
+    private String lookupStockName(Long userId, String market, String secid) {
+        if (market == null || secid == null) {
+            return null;
+        }
+        Stock stock = stockMapper.selectOne(new LambdaQueryWrapper<Stock>()
+                .eq(Stock::getUserId, userId)
+                .eq(Stock::getMarket, market)
+                .eq(Stock::getSecid, secid)
+                .eq(Stock::getDeleted, 0)
+                .last("LIMIT 1"));
+        return stock == null ? null : stock.getName();
     }
 
     /** Receives one SSE frame to forward to the browser. */

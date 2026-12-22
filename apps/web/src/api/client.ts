@@ -462,6 +462,14 @@ export const api = {
     deleteProfile: (id: number) => request<void>(`/api/v2/settings/ai-profiles/${id}`, { method: 'DELETE' }),
     testProfile: (id: number) =>
       request<ConnectivityTestResult>(`/api/v2/settings/ai-profiles/${id}/test`, { method: 'POST' }),
+    testProfileDraft: (payload: {
+      providerName: string
+      apiBase?: string
+      modelName: string
+      apiKey: string
+      thinkingEnabled?: boolean
+      webSearchEnabled?: boolean
+    }) => request<ConnectivityTestResult>('/api/v2/settings/ai-profiles/test', json(payload)),
     listSearchProfiles: () => request<SearchProfile[]>('/api/v2/settings/search-profiles'),
     saveSearchProfile: (payload: {
       providerName: string
@@ -492,6 +500,13 @@ export const api = {
       request<void>(`/api/v2/settings/search-profiles/${id}`, { method: 'DELETE' }),
     testSearchProfile: (id: number) =>
       request<ConnectivityTestResult>(`/api/v2/settings/search-profiles/${id}/test`, { method: 'POST' }),
+    testSearchProfileDraft: (payload: {
+      providerName: string
+      providerType: SearchProviderType
+      apiBase?: string
+      searchTopic?: string
+      apiKey: string
+    }) => request<ConnectivityTestResult>('/api/v2/settings/search-profiles/test', json(payload)),
     /** 自由格式工作区偏好（user_settings）：null 值表示删除该键。 */
     userSettings: () => request<Record<string, unknown>>('/api/v2/user/settings'),
     saveUserSettings: (settings: Record<string, unknown>) =>

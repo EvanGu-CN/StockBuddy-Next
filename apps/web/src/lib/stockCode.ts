@@ -1,5 +1,5 @@
 import type { Market } from '../api/types'
-import { EMPTY } from './format'
+import { EMPTY } from './format.ts'
 
 /**
  * 面向用户展示通用股票代码（剥离内部市场前缀）：
@@ -80,6 +80,34 @@ export function toInternalSecid(market: Market, rawCode: string): string {
   return trimmed
 }
 
+/** 报告期类型中文化：Q1/Q2/Q3/H1/FY → 一季报/中报/三季报/年报。 */
+export function reportPeriodLabel(value: string | null | undefined): string {
+  if (value === null || value === undefined || value.trim() === '') {
+    return EMPTY
+  }
+  switch (value.trim().toUpperCase()) {
+    case 'Q1':
+    case 'Q1_REPORT':
+      return '一季报'
+    case 'Q2':
+    case 'H1':
+    case 'INTERIM':
+    case 'INTERIM_REPORT':
+      return '中报'
+    case 'Q3':
+    case 'Q3_REPORT':
+      return '三季报'
+    case 'H2':
+      return '下半年'
+    case 'FY':
+    case 'ANNUAL':
+    case 'ANNUAL_REPORT':
+      return '年报'
+    default:
+      return value
+  }
+}
+
 /** 估值不确定性中文口径映射（避免向普通用户直接暴露 LOW/MEDIUM/HIGH）。 */
 export function uncertaintyLabel(value: string | null | undefined): string {
   if (value === null || value === undefined || value.trim() === '') {
@@ -99,17 +127,48 @@ export function uncertaintyLabel(value: string | null | undefined): string {
   }
 }
 
+/** 公开数据源中文名映射：避免向主视图透传 EASTMONEY/TENCENT 等英文常量。 */
+export function publicSourceLabel(source: string | null | undefined): string {
+  if (!source) return '其他公开来源'
+  switch (source.trim().toUpperCase()) {
+    case 'EASTMONEY':
+      return '东方财富'
+    case 'TENCENT':
+      return '腾讯行情'
+    case 'CSINDEX':
+      return '中证指数'
+    case 'SINA':
+      return '新浪财经'
+    default:
+      return '其他公开来源'
+  }
+}
+
+/** K 线时间区间中文化：1Y → 近 1 年。 */
+export function klineRangeLabel(range: string | null | undefined): string {
+  if (!range) return '近 1 年'
+  switch (range.trim().toUpperCase()) {
+    case '1M':
+      return '近 1 个月'
+    case '3M':
+      return '近 3 个月'
+    case '6M':
+      return '近 6 个月'
+    case '1Y':
+      return '近 1 年'
+    case '2Y':
+      return '近 2 年'
+    case '5Y':
+      return '近 5 年'
+    default:
+      return '近 1 年'
+  }
+}
+
 /** K 线数据源与状态平实化标签。 */
 export function klineSourceLabel(source: string | null | undefined): string {
   if (!source) return EMPTY
-  switch (source.toUpperCase()) {
-    case 'TENCENT':
-      return '腾讯行情'
-    case 'EASTMONEY':
-      return '东方财富'
-    default:
-      return source
-  }
+  return publicSourceLabel(source)
 }
 
 export function klineStatusLabel(status: string | null | undefined): string {

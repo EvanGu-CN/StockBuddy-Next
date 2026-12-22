@@ -101,8 +101,11 @@ public class TaskReconcileScheduler {
 
     private void refund(AiTaskItem item) {
         if (item.getUnitPoints() != null && item.getUnitPoints() > 0) {
+            PointLedgerService.LedgerContext context = new PointLedgerService.LedgerContext(
+                    "AI 任务", item.getStockName(), item.getMarket(), item.getSecid(),
+                    null, item.getBatchId(), "任务失败或取消退款");
             pointLedgerService.refundItemIdempotently(item.getUserId(), item.getId(),
-                    item.getUnitPoints(), "refund:item:" + item.getId());
+                    item.getUnitPoints(), "refund:item:" + item.getId(), null, context);
         }
     }
 }

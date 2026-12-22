@@ -1,6 +1,7 @@
 import echarts, { type EChartsType } from '../lib/echarts'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { KlineSeries } from '../api/types'
+import { displayStockCode, klineRangeLabel } from '../lib/stockCode'
 import { useTheme } from '../lib/theme'
 
 /** Chinese market convention: up = red, down = green. */
@@ -47,6 +48,7 @@ interface ChartProps {
   sell: number[]
   /** Real daily bars plus the caller's own overlay; when absent the ladder view is used. */
   kline?: KlineSeries | null
+  stockName?: string | null
   height?: number
   onRetry?: () => void
   retrying?: boolean
@@ -57,6 +59,7 @@ export default function ValuationChart({
   buy,
   sell,
   kline = null,
+  stockName = null,
   height = 300,
   onRetry,
   retrying = false,
@@ -321,11 +324,7 @@ export default function ValuationChart({
                     silent: true,
                     itemStyle: { color: aiBandBg },
                     label: {
-                      show: true,
-                      position: 'insideTopLeft',
-                      color: aiTextColor,
-                      fontSize: 10,
-                      formatter: `AI 估值带 ${formatPrice(band?.low ?? null)} ~ ${formatPrice(band?.high ?? null)}`,
+                      show: false,
                     },
                     data: [[{ yAxis: bandLow }, { yAxis: bandHigh }]],
                   }
@@ -536,10 +535,10 @@ export default function ValuationChart({
 
   const ariaLabel = hasKline && kline !== null
     ? [
-        `${kline.market} ${kline.secid} 日 K 线，${kline.range.toUpperCase()} 区间，共 ${chartDates.length} 根，红涨绿跌`,
+        `${stockName?.trim() ? `${stockName.trim()} ` : ''}${displayStockCode(kline.secid)} 日 K 线，${klineRangeLabel(kline.range)}，共 ${chartDates.length} 根，红涨绿跌`,
         band?.low != null && band.high != null
-          ? `AI 估值带 ${formatPrice(band.low)} 至 ${formatPrice(band.high)}`
-          : '无 AI 估值带',
+          ? `AI 估值区间 ${formatPrice(band.low)} 至 ${formatPrice(band.high)}`
+          : '无 AI 估值区间',
         `买入档 ${kline.overlay?.buyLevels.length ?? 0} 条，卖出档 ${kline.overlay?.sellLevels.length ?? 0} 条`,
         '方向键左右平移、上下缩放，Home 复位',
       ].join('；')
@@ -583,7 +582,9 @@ export default function ValuationChart({
                 }`}
               >
                 <span className="inline-block h-0.5 w-3 bg-current" />
-                {band?.low != null && band.high != null ? 'AI 估值带' : 'AI 估值'}
+                {band?.low != null && band.high != null
+                  ? `AI 估值带 ${formatPrice(band.low)}~${formatPrice(band.high)}`
+                  : 'AI 估值'}
               </button>
             )}
             {(offCanvasLevels.above.length > 0 || offCanvasLevels.below.length > 0 || fitAllLevels) && (
@@ -594,7 +595,7 @@ export default function ValuationChart({
                   fitAllLevels ? 'border-primary bg-surface font-medium text-fg' : 'border-line bg-panel text-fg-muted hover:text-fg'
                 }`}
               >
-                {fitAllLevels ? '聚焦 K 线' : '适配全档位'}
+                {fitAllLevels ? '仅看 K 线' : '显示全部档位'}
               </button>
             )}
           </div>
@@ -638,7 +639,7 @@ export default function ValuationChart({
       )}
       {hasKline && offCanvasLevels.above.length > 0 && (
         <div className="mb-1 flex flex-wrap gap-1.5 text-[10px] text-up">
-          <span className="text-fg-muted">画布上方档位：</span>
+          <span className="text-fg-muted">图表上方还有：</span>
           {offCanvasLevels.above.map((label) => (
             <span key={label} className="num rounded bg-up/10 px-1.5 py-0.5">{label}</span>
           ))}
@@ -656,7 +657,7 @@ export default function ValuationChart({
       />
       {hasKline && offCanvasLevels.below.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] text-down">
-          <span className="text-fg-muted">画布下方档位：</span>
+          <span className="text-fg-muted">图表下方还有：</span>
           {offCanvasLevels.below.map((label) => (
             <span key={label} className="num rounded bg-down/10 px-1.5 py-0.5">{label}</span>
           ))}
@@ -666,7 +667,10 @@ export default function ValuationChart({
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-fg-muted">
           <span>支持鼠标滚轮缩放、拖动平移，或键盘 ← → ↑ ↓ / Home 复位</span>
           <span className="num" aria-live="polite">
-            可视窗口 {Math.round(zoomWindow.start)}% – {Math.round(zoomWindow.end)}%
+            显示范围：
+            {Math.round(zoomWindow.start) <= 0 && Math.round(zoomWindow.end) >= 100
+              ? '全部'
+              : `${Math.round(zoomWindow.start)}%–${Math.round(zoomWindow.end)}%`}
           </span>
         </div>
       )}

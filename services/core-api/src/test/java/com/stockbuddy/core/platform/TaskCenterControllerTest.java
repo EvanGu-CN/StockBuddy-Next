@@ -198,6 +198,8 @@ class TaskCenterControllerTest {
 
         mockMvc.perform(get("/api/v2/tasks/" + batchId).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.task.refundedPoints").value(3))
+                .andExpect(jsonPath("$.data.task.netPointsCharged").value(0))
                 .andExpect(jsonPath("$.data.batch.items[0].errorCode").value("EVIDENCE_INSUFFICIENT"))
                 .andExpect(jsonPath("$.data.batch.items[0].errorMessage").value("未检索到可用证据"))
                 .andExpect(jsonPath("$.data.batch.items[0].modelUsed").value("deepseek-chat"))
@@ -208,6 +210,13 @@ class TaskCenterControllerTest {
                 .andExpect(jsonPath("$.data.batch.items[0].unitPoints").value(3))
                 .andExpect(jsonPath("$.data.batch.items[0].refunded").value(true))
                 .andExpect(jsonPath("$.data.batch.items[0].degraded").value(false));
+
+        // Ensure TaskCenterService.page() also reads Integer refunded=1 cleanly (not Boolean.TRUE.equals).
+        mockMvc.perform(get("/api/v2/tasks/page?type=VALUATION").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(batchId))
+                .andExpect(jsonPath("$.data.items[0].refundedPoints").value(3))
+                .andExpect(jsonPath("$.data.items[0].netPointsCharged").value(0));
     }
 
     @Test

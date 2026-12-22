@@ -80,7 +80,6 @@ function ComparisonTable({ left, right }: { left: Valuation; right: Valuation })
     { label: '结构状态', left: structureStatusLabel(left.structureStatus), right: structureStatusLabel(right.structureStatus) },
     { label: '数据时点', left: left.dataAsOf ?? EMPTY, right: right.dataAsOf ?? EMPTY },
     { label: '生成时间', left: formatDateTime(left.createdAt), right: formatDateTime(right.createdAt) },
-    { label: '引擎版本', left: left.engineVersion ?? EMPTY, right: right.engineVersion ?? EMPTY },
     {
       label: '证据条数',
       left: String(parseEvidence(left.citationsJson).items.length),
@@ -396,11 +395,19 @@ export default function ValuationPage() {
       return api.valuations.create(targets, aiSource, valuationMode, evidenceMode)
     },
     onSuccess: (created) => {
+      const terminal = ['DONE', 'CANCELLED', 'ERROR'].includes(created.status)
       setActiveBatchId(created.batchId)
-      setStreamStatus('RUNNING')
+      setStreamStatus(terminal ? created.status : 'RUNNING')
       setError(null)
       setPreselectNotice(null)
-      toast.success(`估值任务已提交（共 ${created.totalCount} 只），正在取证与推演`)
+      if (terminal && created.status === 'DONE') {
+        toast.success('命中缓存，已立即返回估值结果')
+        void queryClient.invalidateQueries({ queryKey: ['valuation-results'] })
+        void queryClient.invalidateQueries({ queryKey: ['valuation-history'] })
+        void queryClient.invalidateQueries({ queryKey: ['stocks'] })
+      } else {
+        toast.success(`估值任务已提交（共 ${created.totalCount} 只），正在取证与推演`)
+      }
       void queryClient.invalidateQueries({ queryKey: ['points'] })
       void queryClient.invalidateQueries({ queryKey: ['tasks'] })
     },
@@ -873,11 +880,16 @@ export default function ValuationPage() {
               </button>
             </div>
 
-            {evidenceMode === 'AGENT' && (
-              <div className="rounded-xl border border-ai-border bg-ai-bg px-3 py-2 text-xs leading-relaxed text-ai">
-                智能自主取证：模型将按需自主检索财报、资料库、公开公告与白名单网页（最多 3 轮 · 8 次 · 6000 字符预算），越权域名会被服务端拦截并记入日志。
+            <div className="rounded-xl border border-line bg-surface/60 px-3 py-2 text-xs leading-relaxed text-fg-muted">
+              <div>
+                <strong className="font-semibold text-fg">标准并行取证</strong>：固定 3 路并行检索（财报、资料库、公告/网页），速度稳定，适合多数标的；计费{' '}
+                {aiSource === 'BYOK' ? '自有模型免积分' : unitPoints === null ? '站内积分' : `${unitPoints} 积分/只`}，通常约 20–40 秒。
               </div>
-            )}
+              <div className="mt-1">
+                <strong className="font-semibold text-fg">智能自主取证</strong>：模型最多自主追问 3 轮，证据更全但等待更久；计费{' '}
+                {aiSource === 'BYOK' ? '自有模型免积分' : unitPoints === null ? '站内积分' : `${unitPoints} 积分/只`}，通常约 40–90 秒。
+              </div>
+            </div>
           </section>
 
         <section className="card">
@@ -885,7 +897,7 @@ export default function ValuationPage() {
             <h2 className="text-base font-bold text-fg">批次进度</h2>
             {batch !== null && (
               <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                <StatusPill status={streamStatus || batch.status} />
+                <StatusPill status={batchFinished ? batch.status : (streamStatus || batch.status)} />
                 {!batchFinished && (
                   <span className="num text-ai">
                     已用时 {String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:{String(elapsedSec % 60).padStart(2, '0')}
@@ -1040,8 +1052,11 @@ export default function ValuationPage() {
                             </div>
                           </div>
                           <div className="text-[11px] text-slate-500">
-                            数据时点 {valuation.dataAsOf ?? EMPTY} · 生成 {formatDateTime(valuation.createdAt)} · 引擎{' '}
-                            {valuation.engineVersion ?? EMPTY}
+                            数据时点 {valuation.dataAsOf ?? EMPTY} · 生成 {formatDateTime(valuation.createdAt)}
+                            <details className="mt-1 text-[10px] text-slate-500">
+                              <summary className="cursor-pointer select-none hover:text-slate-300">技术详情</summary>
+                              <span className="mt-0.5 block">引擎版本 {valuation.engineVersion ?? EMPTY}</span>
+                            </details>
                           </div>
                           <ScenarioCards
                             scenariosJson={valuation.scenariosJson}

@@ -301,6 +301,46 @@ async def test_bound_ask_injects_fundamentals_snapshot_while_unbound_skips_it():
     assert unbound_events[-1]["event"] == "done"
 
 
+async def test_fundamentals_snapshot_formats_large_amounts_without_mixed_separators():
+    class FakeFundamentals:
+        async def fetch(self, market, secid, limit=3):
+            return {
+                "currency": "CNY",
+                "items": [
+                    {
+                        "reportDate": "2026-09-30",
+                        "reportType": "Q3",
+                        "currency": "CNY",
+                        "revenue": "700281340000",
+                        "netProfit": "96645000000",
+                        "roe": "9.40",
+                        "eps": "5.55",
+                        "bvps": "57.67",
+                        "revenueYoy": "-12.58",
+                        "profitYoy": "-27.26",
+                    },
+                    {
+                        "reportDate": "2026-06-30",
+                        "reportType": "H1",
+                        "currency": "CNY",
+                        "revenue": "507538000000",
+                        "netProfit": "92585000000",
+                    },
+                ],
+            }
+
+    runner = AskDypRunner(_FakeRetriever([]), _FakeLLM(["好"]), fundamental_provider=FakeFundamentals())
+    events = await _collect(runner, _request())
+
+    snippet = events[0]["data"]["snippet"]
+    assert "营收=7,002.81亿" in snippet
+    assert "归母净利=966.45亿" in snippet
+    assert "营收=5,075.38亿" in snippet
+    assert "营收同比=-12.58%" in snippet
+    assert "7.00," not in snippet
+    assert "5.00," not in snippet
+
+
 async def test_rebuttal_and_disclaimers_quoting_user_prices_are_allowed():
     rebuttal = AskDypRunner(
         _FakeRetriever(HITS),

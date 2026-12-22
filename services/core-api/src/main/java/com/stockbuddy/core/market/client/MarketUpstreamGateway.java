@@ -80,7 +80,7 @@ public class MarketUpstreamGateway {
     @CircuitBreaker(name = "marketUpstream")
     public List<IndexQuoteView> indices(List<String> codes) {
         return await(executor.submit(() -> parseIndices(aiEngineClient.marketIndices(
-                Map.of("codes", codes)))), "指数快照上游超时");
+                Map.of("codes", codes)))), "指数快照获取超时");
     }
 
     @CircuitBreaker(name = "marketUpstream")
@@ -90,7 +90,7 @@ public class MarketUpstreamGateway {
             body.put("index_code", indexCode);
             body.put("years", years);
             return parseValuation(aiEngineClient.indexValuationHistory(body));
-        }), "指数估值上游超时");
+        }), "指数估值获取超时");
     }
 
     @CircuitBreaker(name = "marketUpstream")
@@ -99,13 +99,13 @@ public class MarketUpstreamGateway {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("trade_date", tradeDate);
             return parseBreadth(aiEngineClient.marketBreadth(body));
-        }), "市场广度上游超时");
+        }), "涨跌家数获取超时");
     }
 
     @CircuitBreaker(name = "marketUpstream")
     public SectorUpstream sectors(int top) {
         return await(executor.submit(() -> parseSectors(aiEngineClient.marketSectors(
-                Map.of("top", top)))), "行业板块上游超时");
+                Map.of("top", top)))), "行业板块获取超时");
     }
 
     private <T> T await(Future<T> future, String timeoutMessage) {
@@ -116,13 +116,13 @@ public class MarketUpstreamGateway {
             throw new BusinessException(ErrorCode.UPSTREAM_ERROR, timeoutMessage);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new BusinessException(ErrorCode.UPSTREAM_ERROR, "上游调用被中断");
+            throw new BusinessException(ErrorCode.UPSTREAM_ERROR, "数据源请求被中断");
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() == null ? ex : ex.getCause();
             if (cause instanceof BusinessException businessException) {
                 throw businessException;
             }
-            throw new BusinessException(ErrorCode.UPSTREAM_ERROR, "上游调用失败");
+            throw new BusinessException(ErrorCode.UPSTREAM_ERROR, "数据源请求失败");
         }
     }
 

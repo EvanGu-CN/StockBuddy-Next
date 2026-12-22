@@ -18,6 +18,7 @@ import ResearchSubjectBar from '../components/research/ResearchSubjectBar'
 import WatchlistNewsPanel from '../components/research/WatchlistNewsPanel'
 import { errorText } from '../lib/errors'
 import { EMPTY, formatDateTime } from '../lib/format'
+import { displayStockCode } from '../lib/stockCode'
 import { FRESHNESS_CLASS, FRESHNESS_LABEL, rerankReasonsText } from '../lib/rag'
 import { evidenceSourceLabel, formatPageSection } from '../lib/evidenceLabels'
 import {
@@ -775,7 +776,7 @@ export default function ResearchPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg">
                           <span>
-                            {report.methodType} · {report.market === 'A_SHARE' ? 'A股' : '港股'} {report.secid}
+                            {report.market === 'A_SHARE' ? 'A股' : '港股'} {displayStockCode(report.secid)}
                           </span>
                           <Link
                             to={`/research/library?reportId=${report.id}`}

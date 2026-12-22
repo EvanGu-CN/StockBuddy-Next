@@ -45,6 +45,8 @@ public class Alert {
 
     private BigDecimal currentValue;
 
+    private Boolean isDemo;
+
     private LocalDateTime readAt;
 
     private LocalDateTime createdAt;

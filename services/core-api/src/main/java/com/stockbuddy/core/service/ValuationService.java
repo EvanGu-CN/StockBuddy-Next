@@ -158,7 +158,18 @@ public class ValuationService {
         long leaderCount = decisions.stream().filter(d -> "LEADER".equals(d.role())).count();
         int cacheHits = (int) decisions.stream().filter(Decision::cacheHit).count();
         int chargeablePoints = (int) leaderCount * unitPoints;
-        int charged = pointLedgerService.charge(userId, chargeablePoints, batchId, "batch:" + batchId, byok);
+        StockTarget firstTarget = request.stocks().isEmpty() ? null : request.stocks().get(0);
+        String firstStockName = firstTarget == null ? null : firstTarget.stockName();
+        if (firstStockName != null && request.stocks().size() > 1) {
+            firstStockName = firstStockName + " 等 " + request.stocks().size() + " 只";
+        }
+        PointLedgerService.LedgerContext chargeContext = new PointLedgerService.LedgerContext(
+                "AI 估值", firstStockName,
+                request.stocks().size() == 1 && firstTarget != null ? firstTarget.market() : null,
+                request.stocks().size() == 1 && firstTarget != null ? firstTarget.secid() : null,
+                null, batchId, "估值批次（" + request.stocks().size() + " 只）");
+        int charged = pointLedgerService.charge(userId, chargeablePoints, batchId, "batch:" + batchId, byok,
+                "BATCH_CHARGE", "AI 估值扣费 " + chargeablePoints + " 积分", chargeContext);
 
         boolean allCached = cacheHits == decisions.size();
         AiBatch batch = new AiBatch();

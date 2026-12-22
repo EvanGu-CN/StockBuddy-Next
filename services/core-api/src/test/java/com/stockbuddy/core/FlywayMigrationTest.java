@@ -32,7 +32,7 @@ class FlywayMigrationTest {
                 .load()
                 .migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(26);
+        assertThat(result.migrationsExecuted).isEqualTo(29);
 
         Set<String> tables = new HashSet<>();
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
@@ -40,6 +40,15 @@ class FlywayMigrationTest {
             while (rs.next()) {
                 tables.add(rs.getString("TABLE_NAME").toLowerCase());
             }
+        }
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             ResultSet rs = connection.createStatement().executeQuery(
+                     "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS"
+                             + " WHERE LOWER(TABLE_NAME) = 'ai_point_ledger'"
+                             + " AND LOWER(COLUMN_NAME) IN ('feature','stock_name','conversation_id','task_id','context_title')")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(5);
         }
 
         assertThat(tables).contains(
@@ -273,6 +282,100 @@ class FlywayMigrationTest {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getInt(1)).isEqualTo(1);
             }
+        }
+    }
+
+    @Test
+    void demoAlertsAreFlaggedAndArchivedByV25() throws Exception {
+        String url = "jdbc:h2:mem:flyway_v25_demo_alerts;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                .target(MigrationVersion.fromVersion("24"))
+                .load()
+                .migrate();
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO alerts (user_id, stock_name, market, secid, category,"
+                    + " severity, event_key, title, created_at, read_at) VALUES (1, '中国平安', 'A_SHARE',"
+                    + " '1.601318', 'PRICE', 'WARNING', 'demo:price:1', '【示例】中国平安触发买1档位',"
+                    + " CURRENT_TIMESTAMP, NULL)");
+            statement.execute("INSERT INTO alerts (user_id, stock_name, market, secid, category,"
+                    + " severity, event_key, title, created_at, read_at) VALUES (1, '中国平安', 'A_SHARE',"
+                    + " '1.601318', 'PRICE', 'WARNING', 'price:1:buy:1:2026-12-22', '中国平安 买1档已触发',"
+                    + " CURRENT_TIMESTAMP, NULL)");
+        }
+
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                .load()
+                .migrate();
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT event_key, is_demo, read_at FROM alerts ORDER BY is_demo")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_key")).isEqualTo("price:1:buy:1:2026-12-22");
+            assertThat(rs.getInt("is_demo")).isZero();
+            rs.getTimestamp("read_at");
+            assertThat(rs.wasNull()).isTrue();
+
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("event_key")).isEqualTo("demo:price:1");
+            assertThat(rs.getInt("is_demo")).isEqualTo(1);
+            assertThat(rs.getTimestamp("read_at")).isNotNull();
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    @Test
+    void demoPointLedgerTimelineAndWordingAreRepairedByV27() throws Exception {
+        String url = "jdbc:h2:mem:flyway_v27_demo_ledger;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                .target(MigrationVersion.fromVersion("26"))
+                .load()
+                .migrate();
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO users (username, password_hash, role, vip_level)"
+                    + " VALUES ('v27', 'hash', 'USER', 0)");
+            statement.execute("INSERT INTO ai_point_ledger (user_id, change_points, balance_after, action,"
+                    + " idempotency_key, detail, created_at) VALUES (1, 1, 200, 'ITEM_REFUND',"
+                    + " 'refund:demo:refusal:1', '【示例数据】证据不足拒答自动幂等退款',"
+                    + " '2026-12-18 09:43:54')");
+            statement.execute("INSERT INTO ai_point_ledger (user_id, change_points, balance_after, action,"
+                    + " idempotency_key, detail, created_at) VALUES (1, 200, 200, 'WEEKLY_GRANT',"
+                    + " 'weekly:1:2026-12-18', '首次开通 7 天积分周期', '2026-12-18 11:44:20')");
+        }
+
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                .load()
+                .migrate();
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT action, detail, created_at FROM ai_point_ledger ORDER BY created_at")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("action")).isEqualTo("WEEKLY_GRANT");
+            java.sql.Timestamp grantAt = rs.getTimestamp("created_at");
+
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString("action")).isEqualTo("ITEM_REFUND");
+            assertThat(rs.getString("detail")).isEqualTo("【示例数据】证据不足未生成回答，已退回 1 积分");
+            assertThat(rs.getString("detail")).doesNotContain("幂等");
+            assertThat(rs.getTimestamp("created_at")).isAfter(grantAt);
+            assertThat(rs.next()).isFalse();
         }
     }
 

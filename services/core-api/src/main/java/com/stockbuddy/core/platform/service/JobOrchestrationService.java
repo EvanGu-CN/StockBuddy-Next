@@ -114,7 +114,10 @@ public class JobOrchestrationService {
         boolean byok = "BYOK".equalsIgnoreCase(aiSource);
         String source = byok ? "BYOK" : "SITE";
 
-        int charged = pointLedgerService.chargeJob(userId, points, jobId, byok);
+        String feature = PointLedgerService.jobFeatureLabel(type);
+        PointLedgerService.LedgerContext chargeContext = new PointLedgerService.LedgerContext(
+                feature, null, null, null, null, jobId, feature);
+        int charged = pointLedgerService.chargeJob(userId, points, jobId, byok, chargeContext);
 
         AiJob job = new AiJob();
         job.setJobId(jobId);

@@ -33,6 +33,13 @@ function Test-PortUp([int]$Port) {
     return [bool](Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
 }
 
+function Show-LogTail([string]$Path, [string]$Name) {
+    if (Test-Path $Path) {
+        Write-Host "---- $Name 日志尾部（$Path）----" -ForegroundColor Yellow
+        Get-Content -Path $Path -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+    }
+}
+
 function Wait-PortUp([int]$Port, [string]$Name, [int]$TimeoutSeconds = 120) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
@@ -113,7 +120,9 @@ try {
         $aiCommand = "`$env:PYTHONPATH='$aiDir'; & '$aiPython' -m uvicorn main:app --host 127.0.0.1 --port 8091 *> '$aiLog'"
         Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', $aiCommand `
             -WorkingDirectory $aiDir -WindowStyle Hidden | Out-Null
-        Wait-PortUp 8091 'ai-engine' 90 | Out-Null
+        if (-not (Wait-PortUp 8091 'ai-engine' 90)) {
+            Show-LogTail $aiLog 'ai-engine'
+        }
     }
 
     # ---- 4. core-api（8081） ----
@@ -125,7 +134,9 @@ try {
         $coreCommand = "mvn -f services/core-api/pom.xml spring-boot:run *> '$coreLog'"
         Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', $coreCommand `
             -WorkingDirectory $root -WindowStyle Hidden | Out-Null
-        Wait-PortUp 8081 'core-api' 180 | Out-Null
+        if (-not (Wait-PortUp 8081 'core-api' 180)) {
+            Show-LogTail $coreLog 'core-api'
+        }
     }
 
     # ---- 5. 前端（5173） ----
@@ -150,7 +161,9 @@ try {
         $webCommand = "npm --prefix apps/web run dev *> '$webLog'"
         Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', $webCommand `
             -WorkingDirectory $root -WindowStyle Hidden | Out-Null
-        Wait-PortUp 5173 'web' 120 | Out-Null
+        if (-not (Wait-PortUp 5173 'web' 120)) {
+            Show-LogTail $webLog 'web'
+        }
     }
 
     Write-Host ''
@@ -158,7 +171,14 @@ try {
     Write-Host "  ai-engine  http://127.0.0.1:8091  日志 $aiLog"
     Write-Host "  core-api   http://127.0.0.1:8081  日志 $coreLog"
     Write-Host "  web        http://localhost:5173  日志 $webLog"
-    Write-Host '停止服务：.\stop-dev.ps1' -ForegroundColor Cyan
+    $healthScript = Join-Path $root 'scripts\healthcheck.ps1'
+    if (Test-Path $healthScript) {
+        & $healthScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning '健康自检发现服务未就绪，请根据上方日志排查后执行 .\start-dev.ps1 恢复'
+        }
+    }
+    Write-Host '停止服务：.\stop-dev.ps1  健康自检：.\scripts\healthcheck.ps1' -ForegroundColor Cyan
 } catch {
     Write-Host "启动失败：$($_.Exception.Message)" -ForegroundColor Red
     $pauseOnExit = $true

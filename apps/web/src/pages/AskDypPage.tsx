@@ -370,7 +370,7 @@ export default function AskDypPage() {
     <div className="min-w-0 space-y-5 overflow-x-hidden">
       <PageHeader
         title="问段永平"
-        subtitle="打开即可提问；绑定自选公司后检索严格隔离在对应 (market, secid) 证据范围内，失败按轮自动退款。"
+        subtitle="打开即可提问；绑定自选公司后仅检索该公司的财报、公告与资料库证据，失败按轮自动退回积分。"
         actions={
           <button
             type="button"
@@ -625,9 +625,12 @@ export default function AskDypPage() {
                   )}
                   {item.role === 'ASSISTANT' && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-fg-muted">
-                      <span className="num">
-                        Token {item.promptTokens ?? '—'} / {item.completionTokens ?? '—'}
-                      </span>
+                      <details className="text-[10px] text-fg-muted">
+                        <summary className="cursor-pointer select-none hover:text-fg">技术详情</summary>
+                        <span className="num mt-0.5 block">
+                          模型 Token 消耗：输入 {item.promptTokens ?? '—'} / 输出 {item.completionTokens ?? '—'}
+                        </span>
+                      </details>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {msgCites.map((cite, cIdx) =>
                           cite.chunkUid ? (

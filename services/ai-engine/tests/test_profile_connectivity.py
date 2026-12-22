@@ -65,6 +65,55 @@ def test_test_llm_profile_unseals_and_never_leaks_key(client, monkeypatch):
     assert "***" in err_body["message"]
 
 
+def test_test_llm_profile_maps_upstream_error_to_chinese(client, monkeypatch):
+    raw_key = "sk-very-secret-test-key-9876"
+    cipher = security_crypto.seal(raw_key)
+
+    async def failing_chat(self, messages, **kwargs):
+        raise LLMError(
+            'llm status 401: {"error":{"message":"Authentication Fails, Your api key: '
+            f'{raw_key} is invalid"}}'
+        )
+
+    monkeypatch.setattr(LLMClient, "chat", failing_chat)
+    resp = post_json(client, "/internal/v1/profiles/test-llm", {
+        "api_base": "https://api.example.com/v1",
+        "model_name": "demo-model",
+        "api_key_ciphertext": cipher,
+    }, headers={})
+    body = resp.json()
+
+    assert body["ok"] is False
+    assert "401" in body["message"]
+    assert "API Key" in body["message"]
+    assert "llm status" not in body["message"]
+    assert "{" not in body["message"]
+    assert raw_key not in resp.text
+
+
+def test_test_search_profile_maps_upstream_error_to_chinese(client, monkeypatch):
+    raw_key = "tvly-secret-search-key-4321"
+    cipher = security_crypto.seal(raw_key)
+
+    async def failing_search(self, query, market, secid, config):
+        raise RuntimeError(f'tavily status 401: {{"detail":"invalid api key {raw_key}"}}')
+
+    monkeypatch.setattr(TavilySearchProvider, "_search_with_config", failing_search)
+    resp = post_json(client, "/internal/v1/profiles/test-search", {
+        "provider_type": "TAVILY",
+        "api_base": "https://api.tavily.com/search",
+        "search_topic": "finance",
+        "api_key_ciphertext": cipher,
+    }, headers={})
+    body = resp.json()
+
+    assert body["ok"] is False
+    assert "401" in body["message"]
+    assert "status" not in body["message"]
+    assert "{" not in body["message"]
+    assert raw_key not in resp.text
+
+
 def test_test_search_profile_unseals_and_reports_hits(client, monkeypatch):
     raw_key = "tvly-secret-search-key-4321"
     cipher = security_crypto.seal(raw_key)

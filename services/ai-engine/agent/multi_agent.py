@@ -176,7 +176,7 @@ class MultiAgentResearchRunner:
             "chunk_uid": item.chunk_uid,
             "page_no": None,
             "section_path": getattr(item, "title", None) or item.source_type,
-            "title": getattr(item, "title", None),
+            "title": _friendly_citation_title(item),
             "source_type": item.source_type,
             "as_of": item.as_of,
             "url": item.url,
@@ -769,6 +769,19 @@ def _remaining_team_gaps(findings: list[dict[str, Any]], ledger: EvidenceLedger)
             if len(remaining) >= 4:
                 return remaining
     return remaining
+
+
+def _friendly_citation_title(item: Any) -> str | None:
+    raw = str(getattr(item, "title", "") or "").strip()
+    if raw and raw not in ("RAG 片段", "内部资料"):
+        return raw
+    as_of = str(getattr(item, "as_of", "") or "").strip() or "日期未标注"
+    source_type = str(getattr(item, "source_type", "") or "").upper()
+    if source_type == "FUNDAMENTALS":
+        return f"财报快照（{as_of}）"
+    if source_type == "QUOTE":
+        return "实时行情快照"
+    return f"资料库文档（{as_of}）"
 
 
 def _financial_conflicts(ledger: EvidenceLedger) -> list[dict[str, Any]]:

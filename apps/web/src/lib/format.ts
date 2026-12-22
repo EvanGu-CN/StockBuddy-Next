@@ -157,6 +157,30 @@ export function formatDate(value: DateInput): string {
 }
 
 /**
+ * 流水上下文去重（P1-11）：会话标题常以标的名称开头，
+ * 直接拼接会得到「问段永平 · 中国平安 · 中国平安 · …」，这里剥离已出现过的前缀。
+ */
+export function compactContextParts(parts: Array<string | null | undefined>): string[] {
+  const result: string[] = []
+  for (const raw of parts) {
+    let part = (raw ?? '').trim()
+    if (part === '') continue
+    for (const existing of result) {
+      if (part === existing) {
+        part = ''
+        break
+      }
+      if (part.startsWith(existing)) {
+        part = part.slice(existing.length).replace(/^[\s·,，、:：-]+/, '').trim()
+      }
+    }
+    if (part === '' || result.includes(part)) continue
+    result.push(part)
+  }
+  return result
+}
+
+/**
  * 规范化历史持仓体检报告 Markdown 展示：
  * - 将 `生成时间：2026-12-19T22:06:53.991036100` 转为 `2026/12/19 22:06`
  * - 将 `HHI 10000.00` 转为千分位整数 `HHI 10,000`

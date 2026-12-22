@@ -510,7 +510,7 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
             )
             cur.execute(
                 "INSERT INTO ai_point_ledger (user_id, change_points, balance_after, action, ref_id, idempotency_key, detail, created_at) "
-                "VALUES (%s,1,%s,'ITEM_REFUND',%s,%s,'【示例数据】证据不足自动退回 1 积分',%s)",
+                "VALUES (%s,1,%s,'ITEM_REFUND',%s,%s,'【示例数据】证据不足未生成回答，已退回 1 积分',%s)",
                 (demo_uid, curr_bal, str(fail_item_id), f"refund:demo:refusal:{demo_uid}", t_fail),
             )
 
@@ -669,35 +669,115 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
             ma_rev = cur.lastrowid
             cur.execute("UPDATE research_reports SET current_revision_id = %s WHERE id = %s", (ma_rev, rep2_id))
 
-            # 5) Two example alerts (static walkthrough samples, marked 【示例】)
+            # 5) Two example alerts (static walkthrough samples; is_demo=1, archived, never unread)
             cur.execute(
                 "INSERT INTO alerts (user_id, stock_id, stock_name, market, secid, category, severity, event_key, "
-                "title, summary, target_url, trigger_value, current_value, read_at, created_at) "
-                "VALUES (%s,%s,'中国平安','A_SHARE','1.601318','PRICE','WARNING',%s,%s,%s,%s,55.000,54.600,NULL,%s)",
+                "title, summary, target_url, trigger_value, current_value, is_demo, read_at, created_at) "
+                "VALUES (%s,%s,'中国平安','A_SHARE','1.601318','PRICE','WARNING',%s,%s,%s,%s,55.000,54.600,1,%s,%s)",
                 (
                     demo_uid, pingan_stock_id,
                     f"demo:price:{demo_uid}:1.601318",
-                    "【示例】中国平安触发买1档位 (CNY 55.00)",
+                    "【示例数据】中国平安触发买1档位 (CNY 55.00)",
                     "静态示例记录（不代表当前实时报价）：演示价格触及买1档位后的提醒样式。",
                     f"/watchlist?stockId={pingan_stock_id or ''}",
-                    t_comp,
+                    t_comp, t_comp,
                 ),
             )
             cur.execute(
                 "INSERT INTO alerts (user_id, stock_id, stock_name, market, secid, category, severity, event_key, "
-                "title, summary, target_url, trigger_value, current_value, read_at, created_at) "
-                "VALUES (%s,%s,'腾讯控股','HK_STOCK','116.00700','NEAR_PRICE','INFO',%s,%s,%s,%s,380.000,388.200,%s,%s)",
+                "title, summary, target_url, trigger_value, current_value, is_demo, read_at, created_at) "
+                "VALUES (%s,%s,'腾讯控股','HK_STOCK','116.00700','NEAR_PRICE','INFO',%s,%s,%s,%s,380.000,388.200,1,%s,%s)",
                 (
                     demo_uid, tencent_stock_id,
                     f"demo:near:{demo_uid}:116.00700",
-                    "【示例】腾讯控股接近买1预警 (HKD 380.00)",
+                    "【示例数据】腾讯控股接近买1预警 (HKD 380.00)",
                     "历史示例记录（已读）：演示接近档位预警样式，实时触发请以自选列表为准。",
                     f"/watchlist?stockId={tencent_stock_id or ''}",
                     t_fail, t_fail,
                 ),
             )
     conn.commit()
-    print("[ok] seeded synthesized valuations, refusal attribution, multi-agent report, and unread alerts (marked 【示例数据】)")
+    repair_demo_seed_records(conn, demo_uid)
+    print("[ok] seeded synthesized valuations, refusal attribution, multi-agent report, and demo alerts (is_demo=1, archived)")
+
+
+def repair_demo_seed_records(conn: pymysql.Connection, demo_uid: int) -> None:
+    """Idempotently repair legacy demo seed rows without touching real user data.
+
+    * Example alerts are flagged ``is_demo = 1`` and archived so they never occupy unread.
+    * Seed ledger text drops the engineering word ``幂等``.
+    * The weekly grant timestamp is placed before every later seed ledger row, and the
+      demo refund is placed after the demo charge, so the timeline reads monotonically.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE alerts SET is_demo = 1, read_at = COALESCE(read_at, created_at) "
+            "WHERE user_id = %s AND (event_key LIKE 'demo:%%' OR title LIKE '%%示例%%')",
+            (demo_uid,),
+        )
+        cur.execute(
+            "UPDATE ai_point_ledger SET detail = %s "
+            "WHERE user_id = %s AND action = 'ITEM_REFUND' AND detail LIKE '%%示例数据%%' "
+            "AND detail LIKE '%%证据不足%%'",
+            ("【示例数据】证据不足未生成回答，已退回 1 积分", demo_uid),
+        )
+        cur.execute(
+            "UPDATE ai_point_ledger SET detail = REPLACE(detail, '幂等', '') "
+            "WHERE user_id = %s AND detail LIKE '%%示例数据%%' AND detail LIKE '%%幂等%%'",
+            (demo_uid,),
+        )
+
+        cur.execute(
+            "SELECT id, created_at FROM ai_point_ledger "
+            "WHERE user_id = %s AND action = 'WEEKLY_GRANT' ORDER BY id ASC LIMIT 1",
+            (demo_uid,),
+        )
+        grant = cur.fetchone()
+        if grant:
+            grant_id, grant_at = int(grant[0]), grant[1]
+            cur.execute(
+                "SELECT MIN(created_at) FROM ai_point_ledger WHERE user_id = %s AND id <> %s "
+                "AND (detail LIKE '%%示例数据%%' OR idempotency_key LIKE '%%demo%%')",
+                (demo_uid, grant_id),
+            )
+            earliest = cur.fetchone()[0]
+            if earliest is not None and grant_at is not None and grant_at >= earliest:
+                cur.execute(
+                    "UPDATE ai_point_ledger SET created_at = %s WHERE id = %s",
+                    (earliest - timedelta(minutes=10), grant_id),
+                )
+
+        cur.execute(
+            "SELECT id, created_at FROM ai_point_ledger WHERE user_id = %s AND idempotency_key = %s",
+            (demo_uid, f"charge:demo:refusal:{demo_uid}"),
+        )
+        charge = cur.fetchone()
+        if not charge:
+            cur.execute(
+                "SELECT id, created_at FROM ai_point_ledger WHERE user_id = %s "
+                "AND action = 'BATCH_CHARGE' AND detail LIKE '%%示例数据%%' ORDER BY id ASC LIMIT 1",
+                (demo_uid,),
+            )
+            charge = cur.fetchone()
+        cur.execute(
+            "SELECT id, created_at FROM ai_point_ledger WHERE user_id = %s AND idempotency_key = %s",
+            (demo_uid, f"refund:demo:refusal:{demo_uid}"),
+        )
+        refund = cur.fetchone()
+        if not refund:
+            cur.execute(
+                "SELECT id, created_at FROM ai_point_ledger WHERE user_id = %s "
+                "AND action = 'ITEM_REFUND' AND detail LIKE '%%示例数据%%' ORDER BY id ASC LIMIT 1",
+                (demo_uid,),
+            )
+            refund = cur.fetchone()
+        if charge and refund and refund[1] is not None and charge[1] is not None and refund[1] <= charge[1]:
+            cur.execute(
+                "UPDATE ai_point_ledger SET created_at = %s WHERE id = %s",
+                (charge[1] + timedelta(minutes=1), int(refund[0])),
+            )
+    conn.commit()
+    print("[ok] repaired legacy demo alerts & ledger timeline idempotently")
 
 
 def seed_all(base_url: str, demo_user: str, demo_pass: str, admin_user: str, admin_pass: str) -> int:

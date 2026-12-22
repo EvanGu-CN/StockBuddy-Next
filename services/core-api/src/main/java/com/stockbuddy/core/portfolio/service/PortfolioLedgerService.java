@@ -197,7 +197,8 @@ public class PortfolioLedgerService {
     public PortfolioSummaryView summary(Long userId) {
         LocalDate today = LocalDate.now(ZONE);
         List<HoldingView> holdings = portfolioService.listHoldings(userId, false);
-        Map<String, BigDecimal> prices = latestPrices(holdings);
+        PriceSnapshot priceSnapshot = latestPrices(holdings);
+        Map<String, BigDecimal> prices = priceSnapshot.prices();
         List<HoldingTransaction> transactions = transactionMapper.selectByUserOrdered(userId);
 
         List<CurrencySummaryView> currencies = new ArrayList<>(2);
@@ -255,7 +256,7 @@ public class PortfolioLedgerService {
                 // FX is strictly optional reference metadata for display
             }
         }
-        return new PortfolioSummaryView(fxNote, LocalDateTime.now(ZONE), currencies,
+        return new PortfolioSummaryView(fxNote, LocalDateTime.now(ZONE), priceSnapshot.asOf(), currencies,
                 fxRateValue, fxPair, fxAsOf, fxStale, prices);
     }
 
@@ -395,14 +396,18 @@ public class PortfolioLedgerService {
         return account == null ? ZERO : account.getAvailableCash();
     }
 
-    private Map<String, BigDecimal> latestPrices(List<HoldingView> holdings) {
+    private PriceSnapshot latestPrices(List<HoldingView> holdings) {
         List<QuoteTarget> targets = holdings.stream()
                 .map(holding -> QuoteTarget.of(holding.market(), holding.secid()))
                 .toList();
         Map<String, BigDecimal> prices = new HashMap<>();
+        String asOf = null;
         for (int start = 0; start < targets.size(); start += QUOTE_CHUNK) {
             int end = Math.min(start + QUOTE_CHUNK, targets.size());
             QuoteBatch batch = quoteService.quotes(targets.subList(start, end));
+            if (batch.asOf() != null && (asOf == null || batch.asOf().compareTo(asOf) > 0)) {
+                asOf = batch.asOf();
+            }
             for (QuoteSnapshot snapshot : batch.items()) {
                 if (snapshot.last() == null) {
                     continue;
@@ -414,7 +419,10 @@ public class PortfolioLedgerService {
                 }
             }
         }
-        return prices;
+        return new PriceSnapshot(prices, asOf);
+    }
+
+    private record PriceSnapshot(Map<String, BigDecimal> prices, String asOf) {
     }
 
     private String computeXirr(List<HoldingTransaction> transactions, String currency,
