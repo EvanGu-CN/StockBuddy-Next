@@ -206,13 +206,73 @@ public class RagService {
                             asString(map.get("section_path")),
                             asBoolean(map.get("is_table")),
                             asString(map.get("market")),
-                            asString(map.get("secid"))));
+                            asString(map.get("secid")),
+                            asString(map.get("doc_uid")),
+                            firstNonBlank(asString(map.get("document_title")), asString(map.get("title"))),
+                            asString(map.get("file_name")),
+                            asString(map.get("source_url"))));
                 }
             }
         }
+        hits = enrichDocMeta(userId, hits);
         RagSearchResponse.Retrieval retrieval = parseRetrieval(response);
         recordRetrievalMetrics(retrieval);
         return new RagSearchResponse(hits, hits.size(), retrieval);
+    }
+
+    private List<RagSearchHit> enrichDocMeta(Long userId, List<RagSearchHit> hits) {
+        if (hits.isEmpty()) {
+            return hits;
+        }
+        List<String> missingDocUids = hits.stream()
+                .filter(hit -> (hit.documentTitle() == null || hit.documentTitle().isBlank())
+                        && hit.docUid() != null && !hit.docUid().isBlank())
+                .map(RagSearchHit::docUid)
+                .distinct()
+                .toList();
+        if (missingDocUids.isEmpty()) {
+            return hits;
+        }
+        List<RagDocument> docs = documentMapper.selectList(
+                new LambdaQueryWrapper<RagDocument>()
+                        .in(RagDocument::getDocUid, missingDocUids)
+                        .and(w -> w.isNull(RagDocument::getUserId).or().eq(RagDocument::getUserId, userId)));
+        if (docs == null || docs.isEmpty()) {
+            return hits;
+        }
+        Map<String, RagDocument> byUid = new HashMap<>();
+        for (RagDocument doc : docs) {
+            if (doc.getDocUid() != null) {
+                byUid.put(doc.getDocUid(), doc);
+            }
+        }
+        List<RagSearchHit> enriched = new ArrayList<>(hits.size());
+        for (RagSearchHit hit : hits) {
+            if ((hit.documentTitle() == null || hit.documentTitle().isBlank()) && hit.docUid() != null) {
+                RagDocument doc = byUid.get(hit.docUid());
+                if (doc != null) {
+                    enriched.add(new RagSearchHit(
+                            hit.chunkUid(), hit.content(), hit.score(), hit.rerankScore(),
+                            hit.rerankReasons(), hit.channels(), hit.sourceType(),
+                            hit.fiscalPeriod(), hit.asOf(), hit.freshness(), hit.ageDays(),
+                            hit.conflictMetrics(), hit.pageNo(), hit.sectionPath(),
+                            hit.isTable(), hit.market(), hit.secid(), hit.docUid(),
+                            firstNonBlank(doc.getTitle(), doc.getFileName()),
+                            firstNonBlank(hit.fileName(), doc.getFileName()),
+                            firstNonBlank(hit.sourceUrl(), doc.getSourceUrl())));
+                    continue;
+                }
+            }
+            enriched.add(hit);
+        }
+        return enriched;
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) {
+            return a;
+        }
+        return (b != null && !b.isBlank()) ? b : null;
     }
 
     private RagSearchResponse.Retrieval parseRetrieval(Map<String, Object> response) {

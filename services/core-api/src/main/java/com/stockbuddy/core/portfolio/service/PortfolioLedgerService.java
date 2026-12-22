@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.stockbuddy.core.common.BusinessException;
 import com.stockbuddy.core.common.ErrorCode;
 import com.stockbuddy.core.common.MarketValidator;
+import com.stockbuddy.core.company.domain.FxRate;
+import com.stockbuddy.core.company.service.FxService;
 import com.stockbuddy.core.domain.entity.Holding;
 import com.stockbuddy.core.domain.entity.HoldingTransaction;
 import com.stockbuddy.core.domain.entity.PortfolioCashAccount;
@@ -19,8 +21,10 @@ import com.stockbuddy.core.quote.domain.QuoteBatch;
 import com.stockbuddy.core.quote.domain.QuoteSnapshot;
 import com.stockbuddy.core.quote.domain.QuoteTarget;
 import com.stockbuddy.core.quote.service.QuoteService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,6 +63,8 @@ public class PortfolioLedgerService {
     private final PortfolioLedgerEngine ledgerEngine;
     private final XirrCalculator xirrCalculator;
     private final QuoteService quoteService;
+    @Nullable
+    private final FxService fxService;
 
     @Value("${stockbuddy.portfolio.allow-negative-cash:false}")
     private boolean allowNegativeCash;
@@ -67,6 +73,15 @@ public class PortfolioLedgerService {
                                   PortfolioCashAccountMapper cashMapper, PortfolioService portfolioService,
                                   PortfolioLedgerEngine ledgerEngine, XirrCalculator xirrCalculator,
                                   QuoteService quoteService) {
+        this(holdingMapper, transactionMapper, cashMapper, portfolioService, ledgerEngine,
+                xirrCalculator, quoteService, null);
+    }
+
+    @Autowired
+    public PortfolioLedgerService(HoldingMapper holdingMapper, HoldingTransactionMapper transactionMapper,
+                                  PortfolioCashAccountMapper cashMapper, PortfolioService portfolioService,
+                                  PortfolioLedgerEngine ledgerEngine, XirrCalculator xirrCalculator,
+                                  QuoteService quoteService, @Nullable FxService fxService) {
         this.holdingMapper = holdingMapper;
         this.transactionMapper = transactionMapper;
         this.cashMapper = cashMapper;
@@ -74,6 +89,7 @@ public class PortfolioLedgerService {
         this.ledgerEngine = ledgerEngine;
         this.xirrCalculator = xirrCalculator;
         this.quoteService = quoteService;
+        this.fxService = fxService;
     }
 
     public List<TransactionView> listTransactions(Long userId, Long holdingId) {
@@ -111,6 +127,34 @@ public class PortfolioLedgerService {
         rebuildOne(userId, locked);
         cashMapper.updateCash(userId, locked.getCurrency(), nextCash.setScale(4, RoundingMode.HALF_UP));
         return toView(entity);
+    }
+
+    @Transactional
+    public TransactionView updateTransaction(Long userId, Long id, TransactionRequest request) {
+        HoldingTransaction existing = transactionMapper.selectForUpdate(id);
+        if (existing == null || !userId.equals(existing.getUserId())) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "流水不存在");
+        }
+        Holding holding = holdingMapper.selectForUpdate(existing.getHoldingId());
+        if (holding == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "持仓不存在");
+        }
+        HoldingTransaction updated = buildEntity(holding, request);
+        updated.setId(existing.getId());
+        updated.setCreatedAt(existing.getCreatedAt());
+
+        PortfolioCashAccount cash = ensureCashForUpdate(userId, existing.getCurrency());
+        BigDecimal oldEffect = ledgerEngine.cashEffect(existing);
+        BigDecimal newEffect = ledgerEngine.cashEffect(updated);
+        BigDecimal nextCash = cash.getAvailableCash().subtract(oldEffect).add(newEffect);
+        if (!allowNegativeCash && nextCash.signum() < 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "修改该流水会导致现金为负，请先补录现金或调整金额");
+        }
+        transactionMapper.updateById(updated);
+        rebuildOne(userId, holding);
+        cashMapper.updateCash(userId, existing.getCurrency(), nextCash.setScale(4, RoundingMode.HALF_UP));
+        return toView(updated);
     }
 
     @Transactional
@@ -194,7 +238,25 @@ public class PortfolioLedgerService {
 
         String fxNote = "分币种独立展示，不做汇率折算；A/H 持仓不合并。"
                 + "XIRR 以实际投入/收回现金流与当前持仓市值为基础，不含未投入的闲置现金。";
-        return new PortfolioSummaryView(fxNote, LocalDateTime.now(ZONE), currencies);
+        BigDecimal fxRateValue = null;
+        String fxPair = null;
+        String fxAsOf = null;
+        Boolean fxStale = null;
+        if (fxService != null) {
+            try {
+                FxRate fx = fxService.hkdCny();
+                if (fx != null && fx.rate() != null && fx.rate().signum() > 0) {
+                    fxRateValue = fx.rate();
+                    fxPair = "HKD/CNY";
+                    fxAsOf = fx.asOf();
+                    fxStale = fx.stale();
+                }
+            } catch (RuntimeException ignored) {
+                // FX is strictly optional reference metadata for display
+            }
+        }
+        return new PortfolioSummaryView(fxNote, LocalDateTime.now(ZONE), currencies,
+                fxRateValue, fxPair, fxAsOf, fxStale, prices);
     }
 
     // ------------------------------------------------------------------ internals
@@ -271,6 +333,13 @@ public class PortfolioLedgerService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "调整流水必须填写备注");
         }
 
+        if (PortfolioLedgerEngine.DIVIDEND.equals(type) || PortfolioLedgerEngine.FEE.equals(type)) {
+            if (request.cashAmount() != null) {
+                // Cash-only events never carry stray share quantities or market prices.
+                quantity = BigDecimal.ZERO;
+                price = BigDecimal.ZERO;
+            }
+        }
         HoldingTransaction entity = new HoldingTransaction();
         entity.setUserId(holding.getUserId());
         entity.setHoldingId(holding.getId());

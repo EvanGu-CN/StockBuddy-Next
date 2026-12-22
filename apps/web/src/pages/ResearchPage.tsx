@@ -18,7 +18,8 @@ import ResearchSubjectBar from '../components/research/ResearchSubjectBar'
 import WatchlistNewsPanel from '../components/research/WatchlistNewsPanel'
 import { errorText } from '../lib/errors'
 import { EMPTY, formatDateTime } from '../lib/format'
-import { FRESHNESS_CLASS, FRESHNESS_LABEL, RAG_CHANNEL_LABEL, rerankReasonsText } from '../lib/rag'
+import { FRESHNESS_CLASS, FRESHNESS_LABEL, rerankReasonsText } from '../lib/rag'
+import { evidenceSourceLabel, formatPageSection } from '../lib/evidenceLabels'
 import {
   currencyOfMarket,
   displayCodeFromSecid,
@@ -450,42 +451,41 @@ export default function ResearchPage() {
                 </div>
               )}
 
-              <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
-                {hits.map((hit) => (
-                  <button
-                    key={hit.chunkUid}
-                    type="button"
-                    className="w-full rounded-xl border border-line bg-ink/40 px-3 py-2 text-left transition hover:border-brand/40"
-                    onClick={() => setActiveHit(hit)}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="pill bg-sky-500/15 font-mono text-sky-300">[{hit.chunkUid}]</span>
-                      <span className="text-[11px] text-slate-500">
-                        第 {hit.pageNo ?? EMPTY} 页 {hit.isTable ? '· 表格' : ''}
-                      </span>
-                    </div>
-                    <div className="mt-1 line-clamp-2 text-xs text-slate-300">{hit.content}</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                      <span className={`pill ${FRESHNESS_CLASS[hit.freshness]}`}>
-                        {FRESHNESS_LABEL[hit.freshness]}
-                      </span>
-                      {hit.sourceType !== null && (
-                        <span className="pill bg-slate-500/15 text-slate-300">{hit.sourceType}</span>
-                      )}
-                      {hit.rerankScore !== null && <span>重排 {hit.rerankScore.toFixed(2)}</span>}
-                      {hit.channels.length > 0 && (
-                        <span>
-                          {hit.channels.map((channel) => RAG_CHANNEL_LABEL[channel] ?? channel).join(' + ')}
+              <div className="space-y-2">
+                {hits.map((hit) => {
+                  const docTitle = hit.documentTitle || hit.fileName || evidenceSourceLabel(hit.sourceType)
+                  const pageLabel = formatPageSection(hit.pageNo, hit.sectionPath)
+                  return (
+                    <button
+                      key={hit.chunkUid}
+                      type="button"
+                      className="w-full rounded-xl border border-line bg-ink/40 px-3 py-2 text-left transition hover:border-brand/40"
+                      onClick={() => setActiveHit(hit)}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-medium text-fg">{docTitle}</span>
+                        <span className="shrink-0 text-[11px] text-slate-500">
+                          {pageLabel}{hit.isTable ? ' · 表格' : ''}
                         </span>
-                      )}
-                      {hit.conflictMetrics.length > 0 && (
-                        <span className="pill bg-amber-500/15 text-amber-300">
-                          冲突 {hit.conflictMetrics.join(' / ')}
+                      </div>
+                      <div className="mt-1 line-clamp-2 text-xs text-slate-300">{hit.content}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                        <span className={`pill ${FRESHNESS_CLASS[hit.freshness]}`}>
+                          {FRESHNESS_LABEL[hit.freshness]}
                         </span>
-                      )}
-                    </div>
-                  </button>
-                ))}
+                        {hit.sourceType !== null && (
+                          <span className="pill bg-slate-500/15 text-slate-300">{evidenceSourceLabel(hit.sourceType)}</span>
+                        )}
+                        {hit.asOf !== null && <span>{hit.asOf}</span>}
+                        {hit.conflictMetrics.length > 0 && (
+                          <span className="pill bg-amber-500/15 text-amber-300">
+                            冲突 {hit.conflictMetrics.join(' / ')}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  )
+                })}
                 {hits.length === 0 && (
                   <div className="rounded-xl border border-dashed border-line bg-ink/30 px-3 py-8 text-center text-xs text-slate-500">
                     {currentSubjectDocCount === 0
@@ -497,13 +497,16 @@ export default function ResearchPage() {
             </section>
           </div>
 
-          <Modal open={activeHit !== null} title={`证据块 [${activeHit?.chunkUid ?? ''}]`} onClose={() => setActiveHit(null)}>
+          <Modal
+            open={activeHit !== null}
+            title={activeHit ? (activeHit.documentTitle || activeHit.fileName || evidenceSourceLabel(activeHit.sourceType)) : '证据详情'}
+            onClose={() => setActiveHit(null)}
+          >
             <div className="space-y-3 text-sm text-fg">
               <div className="flex flex-wrap gap-2 text-xs text-fg-muted">
-                <span>{activeHit?.market} · {activeHit?.secid}</span>
-                <span>第 {activeHit?.pageNo ?? EMPTY} 页</span>
-                <span>{activeHit?.sectionPath ?? ''}</span>
-                {activeHit?.isTable ? <span className="text-ai">表格切片</span> : null}
+                <span>{formatPageSection(activeHit?.pageNo, activeHit?.sectionPath)}</span>
+                {activeHit?.isTable ? <span className="text-ai">表格内容</span> : null}
+                {activeHit?.asOf ? <span>报告期 {activeHit.asOf}</span> : null}
               </div>
               {activeHit !== null && (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
@@ -511,12 +514,8 @@ export default function ResearchPage() {
                     {FRESHNESS_LABEL[activeHit.freshness]}
                   </span>
                   {activeHit.sourceType !== null && (
-                    <span className="pill bg-surface text-fg">{activeHit.sourceType}</span>
+                    <span className="pill bg-surface text-fg">{evidenceSourceLabel(activeHit.sourceType)}</span>
                   )}
-                  <span>报告期 {activeHit.asOf ?? EMPTY}</span>
-                  <span>融合分 {activeHit.score === null ? EMPTY : activeHit.score.toFixed(2)}</span>
-                  <span>重排分 {activeHit.rerankScore === null ? EMPTY : activeHit.rerankScore.toFixed(2)}</span>
-                  <span>重排依据：{rerankReasonsText(activeHit.rerankReasons)}</span>
                   {activeHit.conflictMetrics.length > 0 && (
                     <span className="text-warning">跨报告期冲突：{activeHit.conflictMetrics.join(' / ')}</span>
                   )}
@@ -525,6 +524,17 @@ export default function ResearchPage() {
               <pre className="whitespace-pre-wrap rounded-xl border border-line bg-surface p-3 font-mono text-xs text-fg">
                 {activeHit?.content}
               </pre>
+              {activeHit !== null && (
+                <details className="text-xs text-fg-muted">
+                  <summary className="cursor-pointer select-none hover:text-fg">技术详情</summary>
+                  <div className="mt-1.5 space-y-1 rounded-lg bg-surface p-2.5 font-mono text-[11px]">
+                    <div className="break-all">编号：{activeHit.chunkUid}</div>
+                    <div>融合分：{activeHit.score === null ? EMPTY : activeHit.score.toFixed(2)}</div>
+                    <div>相关性分：{activeHit.rerankScore === null ? EMPTY : activeHit.rerankScore.toFixed(2)}</div>
+                    <div>排序依据：{rerankReasonsText(activeHit.rerankReasons)}</div>
+                  </div>
+                </details>
+              )}
             </div>
           </Modal>
         </div>

@@ -103,7 +103,9 @@ class HybridRetriever:
         self._memory: list[dict[str, Any]] = []
 
     def upsert_chunks(self, chunks: list[Any], *, market: str, secid: str, user_id: int | None,
-                      source_type: str | None = None, fiscal_period: str | None = None) -> list[str]:
+                      source_type: str | None = None, fiscal_period: str | None = None,
+                      doc_uid: str | None = None, document_title: str | None = None,
+                      file_name: str | None = None, source_url: str | None = None) -> list[str]:
         validate_scope(market, secid)
         valid_chunks: list[tuple[Any, str, str]] = []
         for chunk in chunks:
@@ -118,6 +120,10 @@ class HybridRetriever:
         stored: list[str] = []
         qdrant_points: list[dict[str, Any]] = []
         for (chunk, content, chunk_uid), vector in zip(valid_chunks, vectors):
+            resolved_doc_uid = doc_uid or _field(chunk, "doc_uid")
+            resolved_title = document_title or _field(chunk, "document_title") or _field(chunk, "title")
+            resolved_file = file_name or _field(chunk, "file_name")
+            resolved_url = source_url or _field(chunk, "source_url")
             point = {
                 "chunk_uid": chunk_uid,
                 "content": content,
@@ -129,6 +135,11 @@ class HybridRetriever:
                 "is_table": bool(_field(chunk, "is_table", False)),
                 "page_no": _field(chunk, "page_no"),
                 "section_path": _field(chunk, "section_path"),
+                "doc_uid": resolved_doc_uid,
+                "document_title": resolved_title,
+                "title": resolved_title or resolved_file,
+                "file_name": resolved_file,
+                "source_url": resolved_url,
                 "vector": vector,
             }
             self._memory.append(point)
@@ -287,24 +298,47 @@ class HybridRetriever:
         } for rank, (index, score) in enumerate(pool)]
 
         reranked = rerank_candidates(query, candidates, now=now)[:top_k]
-        selected = [{
-            "chunk_uid": entry["document"]["chunk_uid"],
-            "content": entry["document"]["content"],
-            "score": round(entry["rrf"], 6),
-            "rerank_score": entry["rerank_score"],
-            "rerank_reasons": entry["rerank_reasons"],
-            "channels": entry["channels"],
-            "source_type": entry["document"].get("source_type"),
-            "fiscal_period": entry["document"].get("fiscal_period"),
-            "as_of": entry["as_of"],
-            "freshness": entry["freshness"],
-            "age_days": entry["age_days"],
-            "page_no": entry["document"].get("page_no"),
-            "section_path": entry["document"].get("section_path"),
-            "is_table": entry["document"].get("is_table"),
-            "market": entry["document"]["market"],
-            "secid": entry["document"]["secid"],
-        } for entry in reranked]
+        missing_meta_uids = [
+            entry["document"]["chunk_uid"]
+            for entry in reranked
+            if not (entry["document"].get("document_title") or entry["document"].get("title")
+                    or entry["document"].get("file_name"))
+        ]
+        enriched_meta: dict[str, dict[str, Any]] = {}
+        lookup_fn = getattr(self._sparse_store, "lookup_doc_meta", None)
+        if missing_meta_uids and callable(lookup_fn):
+            enriched_meta = lookup_fn(missing_meta_uids) or {}
+
+        selected = []
+        for entry in reranked:
+            doc = entry["document"]
+            uid = doc["chunk_uid"]
+            extra = enriched_meta.get(uid) or {}
+            doc_title = doc.get("document_title") or extra.get("document_title") or doc.get("title") or extra.get("title")
+            file_name = doc.get("file_name") or extra.get("file_name")
+            selected.append({
+                "chunk_uid": uid,
+                "content": doc["content"],
+                "score": round(entry["rrf"], 6),
+                "rerank_score": entry["rerank_score"],
+                "rerank_reasons": entry["rerank_reasons"],
+                "channels": entry["channels"],
+                "source_type": doc.get("source_type"),
+                "fiscal_period": doc.get("fiscal_period"),
+                "as_of": entry["as_of"],
+                "freshness": entry["freshness"],
+                "age_days": entry["age_days"],
+                "page_no": doc.get("page_no"),
+                "section_path": doc.get("section_path"),
+                "is_table": doc.get("is_table"),
+                "market": doc["market"],
+                "secid": doc["secid"],
+                "doc_uid": doc.get("doc_uid") or extra.get("doc_uid"),
+                "document_title": doc_title,
+                "title": doc_title or file_name,
+                "file_name": file_name,
+                "source_url": doc.get("source_url") or extra.get("source_url"),
+            })
 
         conflicts = detect_conflicts(selected)
         conflict_map = conflict_metrics_by_chunk(conflicts)

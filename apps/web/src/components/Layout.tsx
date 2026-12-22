@@ -13,6 +13,8 @@ import CommandPalette from './CommandPalette'
 import { CompanyDrawerProvider } from './CompanyDrawer'
 import ErrorBoundary from './ErrorBoundary'
 import PageSkeleton from './PageSkeleton'
+import { ExampleBadge } from './StatusPill'
+import { stripExamplePrefix } from '../lib/demo'
 
 interface NavItem {
   to: string
@@ -152,11 +154,48 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ]
 
-const MOBILE_PRIMARY = [
-  { to: '/', label: '工作台', glyph: '台' },
-  { to: '/watchlist', label: '自选', glyph: '选' },
-  { to: '/valuation', label: '估值', glyph: '估' },
-  { to: '/portfolio', label: '持仓', glyph: '仓' },
+const MOBILE_PRIMARY: { to: string; label: string; icon: ReactNode }[] = [
+  {
+    to: '/',
+    label: '工作台',
+    icon: (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="7" height="7" rx="1" />
+        <rect x="14" y="3" width="7" height="7" rx="1" />
+        <rect x="3" y="14" width="7" height="7" rx="1" />
+        <rect x="14" y="14" width="7" height="7" rx="1" />
+      </svg>
+    ),
+  },
+  {
+    to: '/watchlist',
+    label: '自选',
+    icon: (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+      </svg>
+    ),
+  },
+  {
+    to: '/valuation',
+    label: '估值',
+    icon: (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+      </svg>
+    ),
+  },
+  {
+    to: '/portfolio',
+    label: '持仓',
+    icon: (
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M21 12V7H5a2 2 0 0 1 0-4h14v4" />
+        <path d="M3 5v14a2 2 0 0 0 2 2h16v-5" />
+        <path d="M18 12a2 2 0 0 0 0 4h4v-4Z" />
+      </svg>
+    ),
+  },
 ]
 
 /** 「更多」抽屉补齐其余一级栏目，保证 430px 下全站所有路由可达。 */
@@ -322,14 +361,27 @@ function TaskPillPopover() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-semibold text-fg">
-                      {taskTypeLabel(task.type)} · <span className="num text-[11px] font-normal text-fg-muted">{task.id.slice(0, 8)}</span>
+                      {task.title || taskTypeLabel(task.type)}
                     </span>
                     <span className="shrink-0 rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
                       {taskStatusLabel(task.status)}
                     </span>
                   </div>
                   <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
-                    <div className="h-full rounded-full bg-info" style={{ width: `${pct}%` }} />
+                    <div
+                      className={`h-full rounded-full ${
+                        task.status === 'ERROR' || task.status === 'FAILED'
+                          ? 'bg-bad'
+                          : task.status === 'CANCELLED'
+                            ? 'bg-fg-subtle'
+                            : task.status === 'PARTIAL'
+                              ? 'bg-warn'
+                              : task.status === 'DONE'
+                                ? 'bg-ok'
+                                : 'bg-info'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-muted">
                     <span className="truncate">{task.progressText ?? '已记录'}</span>
@@ -365,18 +417,49 @@ function AlertBell() {
     enabled: open,
   })
 
-  // 标签页隐藏时断开 SSE，恢复可见时重连并补拉一次未读，避免后台空耗连接。
+  // 标签页隐藏时断开 SSE，恢复可见时重连并补拉一次未读；异常断流采用指数退避，避免快速重连风暴。
   const visible = useDocumentVisible()
   useEffect(() => {
     if (!visible) {
       return
     }
-    const source = new EventSource(api.alerts.streamUrl(), { withCredentials: true })
-    source.addEventListener('alert', () => {
-      void queryClient.invalidateQueries({ queryKey: ['alerts'] })
-    })
-    void queryClient.invalidateQueries({ queryKey: ['alerts'] })
-    return () => source.close()
+    let source: EventSource | null = null
+    let timer: number | null = null
+    let disposed = false
+    let retries = 0
+
+    const connect = () => {
+      if (disposed) {
+        return
+      }
+      source = new EventSource(api.alerts.streamUrl(), { withCredentials: true })
+      source.onopen = () => {
+        retries = 0
+        void queryClient.invalidateQueries({ queryKey: ['alerts'] })
+      }
+      source.addEventListener('alert', () => {
+        void queryClient.invalidateQueries({ queryKey: ['alerts'] })
+      })
+      source.onerror = () => {
+        source?.close()
+        source = null
+        if (disposed) {
+          return
+        }
+        retries += 1
+        const delay = Math.min(30_000, 1_500 * 2 ** Math.min(retries - 1, 4))
+        timer = window.setTimeout(connect, delay)
+      }
+    }
+
+    connect()
+    return () => {
+      disposed = true
+      if (timer !== null) {
+        window.clearTimeout(timer)
+      }
+      source?.close()
+    }
   }, [queryClient, visible])
 
   useEffect(() => {
@@ -437,29 +520,35 @@ function AlertBell() {
             </button>
           </div>
           <div className="max-h-80 space-y-1.5 overflow-y-auto">
-            {(inboxQuery.data ?? []).map((alert) => (
-              <button
-                key={alert.id}
-                type="button"
-                className={`w-full rounded-lg border px-3 py-2 text-left transition ${
-                  alert.readAt === null
-                    ? 'border-ai-border bg-ai-bg hover:brightness-95'
-                    : 'border-line bg-surface hover:bg-selected'
-                }`}
-                onClick={() => void openAlert(alert.id, alert.stockId)}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="line-clamp-2 break-words text-xs font-semibold text-fg">{alert.title}</span>
-                  <span className="shrink-0 rounded border border-line bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
-                    {categoryLabel[alert.category] ?? alert.category}
-                  </span>
-                </div>
-                {alert.summary !== null && (
-                  <div className="mt-0.5 line-clamp-2 break-words text-xs text-fg-muted">{alert.summary}</div>
-                )}
-                <div className="mt-0.5 text-xs text-fg-muted">{formatDateTime(alert.createdAt)}</div>
-              </button>
-            ))}
+            {(inboxQuery.data ?? []).map((alert) => {
+              const titleParts = stripExamplePrefix(alert.title)
+              return (
+                <button
+                  key={alert.id}
+                  type="button"
+                  className={`w-full rounded-lg border px-3 py-2 text-left transition ${
+                    alert.readAt === null
+                      ? 'border-ai-border bg-ai-bg hover:brightness-95'
+                      : 'border-line bg-surface hover:bg-selected'
+                  }`}
+                  onClick={() => void openAlert(alert.id, alert.stockId)}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {titleParts.isExample && <ExampleBadge />}
+                      <span className="line-clamp-2 break-words text-xs font-semibold text-fg">{titleParts.text}</span>
+                    </div>
+                    <span className="shrink-0 rounded border border-line bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
+                      {categoryLabel[alert.category] ?? alert.category}
+                    </span>
+                  </div>
+                  {alert.summary !== null && (
+                    <div className="mt-0.5 line-clamp-2 break-words text-xs text-fg-muted">{alert.summary}</div>
+                  )}
+                  <div className="mt-0.5 text-xs text-fg-muted">{formatDateTime(alert.createdAt)}</div>
+                </button>
+              )
+            })}
             {(inboxQuery.data ?? []).length === 0 && (
               <div className="py-8 text-center text-xs text-fg-muted">暂无提醒</div>
             )}
@@ -581,13 +670,16 @@ export default function Layout() {
             </div>
 
             <nav className="space-y-4" aria-label="主导航">
-              {NAV_GROUPS.map((group) => (
+              {NAV_GROUPS.map((group) => {
+                const visibleItems = group.items.filter((item) => item.to !== '/security' || user?.role === 'ADMIN')
+                if (visibleItems.length === 0) return null
+                return (
                 <div key={group.title}>
                   {!collapsed && (
                     <div className="mb-1.5 px-2.5 text-xs font-medium text-fg-muted">{group.title}</div>
                   )}
                   <div className="space-y-0.5">
-                    {group.items.map((item) => (
+                    {visibleItems.map((item) => (
                       <NavLink
                         key={item.to}
                         to={item.to}
@@ -626,7 +718,8 @@ export default function Layout() {
                     ))}
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </nav>
           </div>
 
@@ -731,11 +824,8 @@ export default function Layout() {
                   }`
                 }
               >
-                <span
-                  aria-hidden="true"
-                  className="flex h-6 w-6 items-center justify-center rounded-md border border-current text-xs leading-none"
-                >
-                  {item.glyph}
+                <span aria-hidden="true" className="flex h-5 w-5 items-center justify-center">
+                  {item.icon}
                 </span>
                 {item.label}
               </NavLink>
@@ -748,11 +838,12 @@ export default function Layout() {
                 moreOpen ? 'text-ai' : 'text-fg-muted'
               }`}
             >
-              <span
-                aria-hidden="true"
-                className="flex h-6 w-6 items-center justify-center rounded-md border border-current text-xs leading-none"
-              >
-                我
+              <span aria-hidden="true" className="flex h-5 w-5 items-center justify-center">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+                  <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+                </svg>
               </span>
               更多
             </button>
@@ -772,7 +863,7 @@ export default function Layout() {
                 <div>
                   <div className="text-sm font-bold text-fg">{user?.username}</div>
                   <div className="text-xs text-fg-muted">
-                    角色 {user?.role} · VIP {user?.vipLevel}
+                    {user?.role === 'ADMIN' ? '管理员' : '普通用户'} · VIP {user?.vipLevel}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -793,7 +884,7 @@ export default function Layout() {
                 </div>
               </div>
               <div className="grid gap-1">
-                {MOBILE_MORE.map((item) => (
+                {MOBILE_MORE.filter((item) => item.to !== '/security' || user?.role === 'ADMIN').map((item) => (
                   <NavLink
                     key={item.to}
                     to={item.to}

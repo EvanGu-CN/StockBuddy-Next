@@ -22,6 +22,7 @@ from evidence.bundle import TRUST_EXTERNAL, EvidenceItem, dedupe_url, stable_uid
 from evidence.providers import (AnnouncementEvidenceProvider,
                                 DividendEvidenceProvider,
                                 FundamentalEvidenceProvider,
+                                FxEvidenceProvider,
                                 QuoteEvidenceProvider,
                                 RagEvidenceProvider,
                                 TavilySearchProvider,
@@ -137,6 +138,15 @@ _EXTRA_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    "fx_rate": {
+        "type": "function",
+        "function": {
+            "name": "fx_rate",
+            "description": "读取港元/人民币（HKD/CNY）实时汇率快照（港股专用）。"
+                           "当港股财报披露币种为人民币时，用于折算港元每股内在价值。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 }
 
 
@@ -157,13 +167,15 @@ class EvidenceToolbox:
                  quote_provider: Any = None,
                  valuation_history_provider: Any = None,
                  announcement_provider: Any = None,
-                 dividend_provider: Any = None) -> None:
+                 dividend_provider: Any = None,
+                 fx_provider: Any = None) -> None:
         self._retriever = retriever
         self._fundamental = fundamental_provider
         self._quote = quote_provider
         self._valuation_history = valuation_history_provider
         self._announcement = announcement_provider
         self._dividend = dividend_provider
+        self._fx = fx_provider
         self._tavily = tavily_provider
         self._http_get = http_get
         self._domains = tuple(str(item or "").strip().lower().lstrip(".")
@@ -182,6 +194,8 @@ class EvidenceToolbox:
             specs.append(_EXTRA_TOOL_SPECS["announcements"])
         if self._dividend is not None:
             specs.append(_EXTRA_TOOL_SPECS["dividend_history"])
+        if self._fx is not None:
+            specs.append(_EXTRA_TOOL_SPECS["fx_rate"])
         return specs
 
     async def dispatch(self, name: str, task: dict[str, Any],
@@ -200,6 +214,8 @@ class EvidenceToolbox:
             return await self._announcements(task, args)
         if name == "dividend_history":
             return await self._dividend_history(task, args)
+        if name == "fx_rate":
+            return await self._fx_rate(task, args)
         if name == "fetch_url":
             return await self._fetch_url(task, args)
         raise ToolError(f"unknown tool: {name or '(empty)'}")
@@ -267,6 +283,13 @@ class EvidenceToolbox:
             return [], {"skipped": "no_dividend_provider"}
         provider = (self._dividend if hasattr(self._dividend, "gather")
                     else DividendEvidenceProvider(limit=8))
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _fx_rate(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._fx is None:
+            return [], {"skipped": "no_fx_provider"}
+        provider = FxEvidenceProvider(self._fx)
         outcome = await provider.gather(task)
         return list(outcome.items), dict(outcome.detail or {})
 

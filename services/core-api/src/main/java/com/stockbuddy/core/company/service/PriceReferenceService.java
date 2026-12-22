@@ -257,7 +257,7 @@ public class PriceReferenceService {
             if (root != null && root.isTextual()) {
                 root = objectMapper.readTree(root.asText());
             }
-            JsonNode scenarios = root == null ? null : root.path("scenarios");
+            JsonNode scenarios = root == null ? null : (root.isArray() ? root : root.path("scenarios"));
             if (scenarios == null || !scenarios.isArray()) {
                 return null;
             }

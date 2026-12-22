@@ -188,17 +188,67 @@ class AskDypControllerTest {
         assertThat(error.path("code").asText()).isEqualTo("PRICE_TIER_BLOCKED");
         assertThat(error.path("refunded").asBoolean()).isTrue();
 
-        // only the question survives; no assistant answer is stored
-        assertThat(messagesOf(conversationId)).hasSize(1);
+        // the question and an idempotent SYSTEM notice survive; no assistant answer is stored
+        List<ResearchMessage> messages = messagesOf(conversationId);
+        assertThat(messages).hasSize(2);
+        assertThat(messages.get(0).getRole()).isEqualTo("USER");
+        assertThat(messages.get(1).getRole()).isEqualTo("SYSTEM");
+        assertThat(messages.get(1).getContentMd())
+                .contains("未保存")
+                .contains("已自动退回 1 积分")
+                .doesNotContain("PRICE_TIER_BLOCKED")
+                .doesNotContain("建议买入价");
+        assertThat(messages).noneMatch(m -> "ASSISTANT".equals(m.getRole()));
         assertThat(balance(auth.token())).isEqualTo(200);
 
-        // replaying the same round must not refund twice
+        // replaying the same round must not refund twice or duplicate the SYSTEM notice
         List<String> replay = new ArrayList<>();
         askDypService.streamRound(round, (event, data) -> replay.add(event + "|" + data));
         assertThat(replay).hasSize(2);
         JsonNode replayedError = objectMapper.readTree(replay.get(1).substring("error|".length()));
         assertThat(replayedError.path("refunded").asBoolean()).isFalse();
+        assertThat(messagesOf(conversationId)).hasSize(2);
         assertThat(balance(auth.token())).isEqualTo(200);
+    }
+
+    @Test
+    void blockedRoundIsExcludedFromSubsequentLlmHistory() throws Exception {
+        Auth auth = registerAndLogin();
+        Long userId = userIdOf(auth.username());
+        Long conversationId = createConversation(auth.token(), "A_SHARE", "1.601318");
+
+        // Round 1 completes normally (USER + ASSISTANT)
+        stubStream(null, null, "{\"content\":\"护城河来自综合金融生态\",\"citations\":[],"
+                + "\"usage\":{\"promptTokens\":5,\"completionTokens\":8},\"modelName\":\"m\"}");
+        AskDypService.Round r1 = askDypService.startRound(userId, conversationId, "护城河？", "SITE");
+        askDypService.streamRound(r1, (event, data) -> {
+        });
+
+        // Round 2 is blocked by price-tier guard (USER + SYSTEM)
+        reset(streamClient);
+        stubStream("{\"content\":\"建议买入价 50 元\"}", null, null,
+                "{\"code\":\"PRICE_TIER_BLOCKED\",\"message\":\"包含具体买卖档位\"}");
+        AskDypService.Round r2 = askDypService.startRound(userId, conversationId, "给个买点？", "SITE");
+        askDypService.streamRound(r2, (event, data) -> {
+        });
+
+        // Round 3 should only send Round 1's completed [USER, ASSISTANT] pair in history
+        reset(streamClient);
+        stubStream(null, null, "{\"content\":\"继续分析商业模式\",\"citations\":[],"
+                + "\"usage\":{\"promptTokens\":6,\"completionTokens\":9},\"modelName\":\"m\"}");
+        AskDypService.Round r3 = askDypService.startRound(userId, conversationId, "商业模式呢？", "SITE");
+        askDypService.streamRound(r3, (event, data) -> {
+        });
+
+        ArgumentCaptor<Object> body = ArgumentCaptor.forClass(Object.class);
+        org.mockito.Mockito.verify(streamClient).stream(body.capture(), anyLong(), any());
+        JsonNode sent = objectMapper.readTree(objectMapper.writeValueAsString(body.getValue()));
+        JsonNode history = sent.path("history");
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0).path("role").asText()).isEqualTo("USER");
+        assertThat(history.get(0).path("content").asText()).isEqualTo("护城河？");
+        assertThat(history.get(1).path("role").asText()).isEqualTo("ASSISTANT");
+        assertThat(history.get(1).path("content").asText()).isEqualTo("护城河来自综合金融生态");
     }
 
     @Test

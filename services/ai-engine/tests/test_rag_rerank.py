@@ -189,3 +189,29 @@ def test_chinese_query_matches_english_and_chinese_chunks_via_bm25_sparse():
     result = retriever.search_with_meta("营业收入与毛利率", "A_SHARE", "1.601318", top_k=5)
     assert result["retrieval"]["channels"]["sparse"] >= 2
     assert any("sparse" in item["channels"] for item in result["items"])
+
+
+def test_example_chunks_and_cross_period_flow_metrics_do_not_trigger_conflicts():
+    retriever = HybridRetriever()
+    retriever.upsert_chunks([
+        _chunk("demo-a", "Example Data: PingAn A-Share 2025 Annual Report Operating Revenue: 800.0 CNY billion, Gross Margin: 30.5%"),
+    ], market="A_SHARE", secid="1.601318", user_id=None,
+        source_type="ANNUAL_REPORT", fiscal_period="2025A")
+    retriever.upsert_chunks([
+        _chunk("demo-h1", "Example Data: PingAn A-Share 2026 Interim Report Operating Revenue: 420.0 CNY billion, Gross Margin: 31.2%"),
+    ], market="A_SHARE", secid="1.601318", user_id=None,
+        source_type="INTERIM_REPORT", fiscal_period="2026H1")
+    demo_res = retriever.search_with_meta("营业收入 毛利率", "A_SHARE", "1.601318", top_k=5)
+    assert demo_res["retrieval"]["conflicts"] == []
+
+    real = HybridRetriever()
+    real.upsert_chunks([
+        _chunk("real-a", "2025年年度报告：营业收入 800 亿元。"),
+    ], market="A_SHARE", secid="1.600519", user_id=None,
+        source_type="ANNUAL_REPORT", fiscal_period="2025-12-31")
+    real.upsert_chunks([
+        _chunk("real-h1", "2026年中报：营业收入 420 亿元。"),
+    ], market="A_SHARE", secid="1.600519", user_id=None,
+        source_type="INTERIM_REPORT", fiscal_period="2026-06-30")
+    real_res = real.search_with_meta("营业收入", "A_SHARE", "1.600519", top_k=5)
+    assert real_res["retrieval"]["conflicts"] == []

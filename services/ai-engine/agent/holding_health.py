@@ -208,7 +208,7 @@ class HoldingHealthRunner:
 
     def _compose(self, snapshot: dict[str, Any], analysis: dict[str, Any]) -> str:
         lines = ["# 持仓体检报告", "",
-                 f"生成时间：{snapshot.get('generatedAt', '—')}", "",
+                 f"生成时间：{_format_generated_at(snapshot.get('generatedAt'))}", "",
                  "> 分币种独立分析，不做汇率折算；本报告不输出任何买卖目标价。", "",
                  "## 一、组合概览", "",
                  "| 币种 | 现金 | 持仓市值 | 总资产 | 股票仓位 / 现金占比 | 集中度 |",
@@ -216,13 +216,13 @@ class HoldingHealthRunner:
         exposure = {row["currency"]: row for row in analysis["currency"]["exposure"]}
         for currency, item in analysis["concentration"].items():
             row = exposure.get(currency, {})
-            market_value = "缺失" if row.get("marketValue") is None else f"{row.get('marketValue'):.2f}"
-            total_assets = "缺失" if row.get("totalAssets") is None else f"{row.get('totalAssets'):.2f}"
+            market_value = "缺失" if row.get("marketValue") is None else f"{row.get('marketValue'):,.2f}"
+            total_assets = "缺失" if row.get("totalAssets") is None else f"{row.get('totalAssets'):,.2f}"
             ratio = (f"{row['equityPct']:.2f}% / {row['cashPct']:.2f}%"
                      if row.get("equityPct") is not None and row.get("cashPct") is not None else "—")
             level = item.get("level") if item.get("available") else item.get("reason", "不可用")
             lines.append(
-                f"| {currency} | {row.get('cash', 0):.2f} | {market_value} | {total_assets} | {ratio} | {level} |"
+                f"| {currency} | {row.get('cash', 0):,.2f} | {market_value} | {total_assets} | {ratio} | {level} |"
             )
 
         lines += ["", "## 二、集中度", ""]
@@ -235,18 +235,18 @@ class HoldingHealthRunner:
                 lines.append(
                     f"- {currency}：股票内 Top1 {item['top1Pct']:.2f}%"
                     f"（{item.get('top1Name') or '—'}{asset_note}），Top5 {item['top5Pct']:.2f}%，"
-                    f"HHI {item['hhi']:.2f}，判定为{item['level']}。"
+                    f"HHI {round(item['hhi']):,}，判定为{item['level']}。"
                 )
 
         lines += ["", "## 三、币种暴露", ""]
         for row in analysis["currency"]["exposure"]:
             if row.get("totalAssets") is None:
-                lines.append(f"- {row['currency']}：现金 {row['cash']:.2f}，持仓市值缺失，股票/现金占比暂不计算。")
+                lines.append(f"- {row['currency']}：现金 {row['cash']:,.2f}，持仓市值缺失，股票/现金占比暂不计算。")
             else:
                 lines.append(
-                    f"- {row['currency']}：可用现金 {row['cash']:.2f}（占比 {row['cashPct']:.2f}%），"
-                    f"持仓市值 {row['marketValue']:.2f}（股票仓位 {row['equityPct']:.2f}%），"
-                    f"分币种总资产 {row['totalAssets']:.2f}。"
+                    f"- {row['currency']}：可用现金 {row['cash']:,.2f}（占比 {row['cashPct']:.2f}%），"
+                    f"持仓市值 {row['marketValue']:,.2f}（股票仓位 {row['equityPct']:.2f}%），"
+                    f"分币种总资产 {row['totalAssets']:,.2f}。"
                 )
 
         lines += ["", "## 四、档位偏离", ""]
@@ -327,3 +327,13 @@ def _pct(value: float | None) -> str:
     if value is None:
         return "—"
     return f"{value:+.2f}%"
+
+
+def _format_generated_at(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return "—"
+    match = re.match(r"^(\d{4})[-/](\d{2})[-/](\d{2})[T ](\d{2}:\d{2})", text)
+    if match:
+        return f"{match.group(1)}/{match.group(2)}/{match.group(3)} {match.group(4)}"
+    return text

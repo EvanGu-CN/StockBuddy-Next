@@ -104,6 +104,7 @@ class PortfolioLedgerControllerTest {
                 .andExpect(jsonPath("$.data.currencies[0].totalAssets").value(20735.0000))
                 .andExpect(jsonPath("$.data.currencies[0].xirr").isNotEmpty())
                 .andExpect(jsonPath("$.data.currencies[0].quoteMissing").value(false))
+                .andExpect(jsonPath("$.data.quotes['A_SHARE:" + secid + "']").value(14.00))
                 .andExpect(jsonPath("$.data.fxNote").isNotEmpty());
 
         // deleting the sell must roll the position and cash back
@@ -189,6 +190,42 @@ class PortfolioLedgerControllerTest {
         mockMvc.perform(delete("/api/v2/holdings/transactions/" + txId)
                         .header("Authorization", "Bearer " + other))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void editTransactionRebuildsHoldingAndNormalizesDividendCashAmount() throws Exception {
+        String token = registerAndLogin();
+        String other = registerAndLogin();
+        String secid = aSecid();
+        updateCash(token, "CNY", "5000").andExpect(status().isOk());
+        long buyId = postTransaction(token, null, "中国平安", "A_SHARE", secid, "BUY", "2025-01-01",
+                "100", "10", "0", null, null);
+        // Edit BUY from 100 @ 10 to 200 @ 12 -> cash 5000 -> 2600
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v2/holdings/transactions/" + buyId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(transactionPayload(null, "中国平安", "A_SHARE", secid, "BUY", "2025-01-01",
+                                "200", "12", "0", null, "修正数量")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quantity").value(200))
+                .andExpect(jsonPath("$.data.price").value(12));
+
+        // Cross-user PUT -> 404
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v2/holdings/transactions/" + buyId)
+                        .header("Authorization", "Bearer " + other)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(transactionPayload(null, "中国平安", "A_SHARE", secid, "BUY", "2025-01-01",
+                                "1", "1", "0", null, "越权")))
+                .andExpect(status().isNotFound());
+
+        // Dividend with stray qty/price normalizes quantity & price to 0 when cashAmount provided
+        long divId = postTransaction(token, null, "中国平安", "A_SHARE", secid, "DIVIDEND", "2025-02-01",
+                "100", "53.69", "0", "100", "实测小额分红");
+        mockMvc.perform(get("/api/v2/holdings/transactions")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id == " + divId + ")].quantity").value(org.hamcrest.Matchers.contains(0.0)))
+                .andExpect(jsonPath("$.data[?(@.id == " + divId + ")].cashAmount").value(org.hamcrest.Matchers.contains(100.0)));
     }
 
     @Test

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { ReportSection } from '../../api/types'
 import { EMPTY } from '../../lib/format'
+import { formatEvidenceSnippet, formatPageSection } from '../../lib/evidenceLabels'
 import {
   buildCitationRegistry,
   parseCitations,
@@ -80,11 +81,14 @@ export default function ReportReadingView({
           </div>
           {activeCitation.snippet && (
             <div className="mt-2 rounded-lg bg-surface px-3 py-2 text-xs leading-relaxed text-fg">
-              {activeCitation.snippet}
+              {formatEvidenceSnippet(activeCitation.snippet)}
             </div>
           )}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
-            <span className="font-mono break-all">证据 ID：{activeCitation.chunkUid}</span>
+            <details className="text-[10px] text-fg-muted">
+              <summary className="cursor-pointer select-none hover:text-fg">技术编号</summary>
+              <span className="mt-0.5 block break-all font-mono text-fg">{activeCitation.chunkUid}</span>
+            </details>
             {activeCitation.url && /^https?:\/\//i.test(activeCitation.url) && (
               <a
                 href={activeCitation.url}
@@ -158,14 +162,12 @@ export default function ReportReadingView({
                   </button>
                   {isOpen && (
                     <div className="space-y-1.5 border-t border-line/70 px-3 py-2.5 text-xs text-fg-muted">
-                      <div>证据块：<span className="font-mono text-fg break-all">{citation.chunkUid}</span></div>
-                      {citation.title && <div>标题：<span className="text-fg">{citation.title}</span></div>}
+                      {citation.title && <div>来源：<span className="text-fg">{citation.title}</span></div>}
                       {citation.asOf && <div>报告/时点：<span className="num text-fg">{citation.asOf}</span></div>}
-                      <div>页码：{citation.pageNo ?? '原文档未记录页码'}</div>
-                      <div>章节：{citation.sectionPath ?? '原文档未记录章节'}</div>
+                      <div>位置：{formatPageSection(citation.pageNo, citation.sectionPath)}</div>
                       {citation.snippet && (
                         <div className="rounded bg-surface px-2.5 py-2 leading-relaxed text-fg">
-                          {citation.snippet}
+                          {formatEvidenceSnippet(citation.snippet)}
                         </div>
                       )}
                       {citation.url && /^https?:\/\//i.test(citation.url) ? (
@@ -178,8 +180,12 @@ export default function ReportReadingView({
                           打开原始来源链接 →
                         </a>
                       ) : (
-                        <div>完整原文切片存放在 RAG 资料库；本页展示绑定引用元数据。</div>
+                        <div>完整原文存放在内部资料库；本页展示关联摘要。</div>
                       )}
+                      <details className="text-[10px] text-fg-muted">
+                        <summary className="cursor-pointer select-none hover:text-fg">技术编号</summary>
+                        <div className="mt-0.5 break-all font-mono text-fg">{citation.chunkUid}</div>
+                      </details>
                     </div>
                   )}
                 </div>

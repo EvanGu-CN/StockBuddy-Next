@@ -68,7 +68,15 @@ public class BatchProgressService {
         batch.setFailedCount(failed);
 
         if (pending == 0) {
-            batch.setStatus(cancelRequested ? "CANCELLED" : "DONE");
+            String terminalStatus;
+            if (cancelRequested) {
+                terminalStatus = "CANCELLED";
+            } else if (success == 0 && failed > 0) {
+                terminalStatus = "ERROR";
+            } else {
+                terminalStatus = "DONE";
+            }
+            batch.setStatus(terminalStatus);
             batch.setFinishedAt(LocalDateTime.now());
             batchMapper.updateById(batch);
             slotManager.release(batch.getUserId());

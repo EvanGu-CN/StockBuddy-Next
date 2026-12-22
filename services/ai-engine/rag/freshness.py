@@ -217,10 +217,41 @@ def _observations(item: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
+def _is_example_item(item: dict[str, Any]) -> bool:
+    """Skip demo/example records from conflict alerts so they never collide with real filings."""
+    content = str(item.get("content") or "").lstrip()
+    title = str(item.get("document_title") or item.get("title") or "").strip()
+    file_name = str(item.get("file_name") or "").strip().lower()
+    lowered_content = content.lower()
+    if lowered_content.startswith("example data:") or content.startswith(("【示例】", "【示例数据】")):
+        return True
+    if file_name.endswith("-demo.pdf") or "【示例" in title:
+        return True
+    return False
+
+
+_FLOW_METRICS = frozenset({"营业收入", "归母净利润", "扣非归母净利润", "经营现金流"})
+
+
+def _period_kind(period: str) -> str:
+    upper = str(period or "").upper()
+    if upper.endswith("A") or upper.endswith("-12-31") or "年报" in upper:
+        return "ANNUAL"
+    if upper.endswith("H1") or upper.endswith("-06-30") or "中报" in upper or "半年" in upper:
+        return "H1"
+    if upper.endswith("Q1") or upper.endswith("-03-31") or "一季" in upper:
+        return "Q1"
+    if upper.endswith("Q3") or upper.endswith("-09-30") or "三季" in upper:
+        return "Q3"
+    return "OTHER"
+
+
 def detect_conflicts(items: list[dict[str, Any]], limit: int = 3) -> list[dict[str, Any]]:
-    """同一指标在多个报告期上数值不同则标记冲突，最多返回 ``limit`` 条。"""
+    """同一指标在可比报告期上数值不同则标记冲突，最多返回 ``limit`` 条。"""
     by_metric: dict[str, list[dict[str, Any]]] = {}
     for item in items:
+        if _is_example_item(item):
+            continue
         for observation in _observations(item):
             by_metric.setdefault(observation["metric"], []).append(observation)
 
@@ -241,6 +272,11 @@ def detect_conflicts(items: list[dict[str, Any]], limit: int = 3) -> list[dict[s
         units = {entry["unit"] for entry in deduped}
         if len(periods) < 2 or len(values) < 2 or len(units) != 1:
             continue  # 单位不同不换算比较，避免跨币种/跨量纲误报
+
+        if metric in _FLOW_METRICS:
+            kinds = {_period_kind(entry["period"]) for entry in deduped if entry["period"]}
+            if len(kinds) > 1:
+                continue  # 累计流量指标（如年报 vs 中报/季报）天然不同量级，不标为冲突
 
         dimension = deduped[0]["dimension"]
         if dimension == "money":

@@ -269,3 +269,55 @@ async def test_pipeline_reports_per_provider_hits_failures_and_latency():
     assert providers["tavily"]["skipped"] == "no_api_key"
     assert "announcement:RuntimeError" in bundle.report["errors"]
     assert bundle.report["degraded"] is True
+
+
+async def test_fundamentals_provider_distinguishes_hk_report_and_trading_currency():
+    seen = {}
+
+    class _HkFundamentals:
+        async def fetch(self, market, secid, limit=None):
+            seen["limit"] = limit
+            return {
+                "currency": "HKD",
+                "items": [{
+                    "reportDate": "2025-12-31",
+                    "reportType": "ANNUAL",
+                    "currency": "CNY",
+                    "revenue": "751766000000",
+                    "netProfit": "224842000000",
+                    "eps": "24.75",
+                    "roe": "21.13",
+                }],
+            }
+
+    hk_task = {"market": "HK_STOCK", "secid": "116.00700", "stockName": "腾讯控股"}
+    outcome = await FundamentalEvidenceProvider(_HkFundamentals()).gather(hk_task)
+
+    assert seen["limit"] == 8
+    assert len(outcome.items) == 1
+    content = outcome.items[0].content
+    assert "财报披露币种=CNY" in content
+    assert "交易币种=HKD" in content
+    assert "按汇率折算为HKD" in content
+
+
+async def test_fx_evidence_provider_fetches_hk_and_skips_a_share():
+    from evidence.providers import FxEvidenceProvider
+
+    class _FakeFx:
+        async def fetch(self, base="HKD", quote="CNY"):
+            assert (base, quote) == ("HKD", "CNY")
+            return {"base": "HKD", "quote": "CNY", "rate": "0.9200", "asOf": "2026-12-20T15:00:00+08:00", "source": "SINA"}
+
+    a_outcome = await FxEvidenceProvider(_FakeFx()).gather(TASK)
+    assert a_outcome.items == []
+    assert a_outcome.detail["skipped"] == "not_needed_for_a_share"
+
+    hk_task = {"market": "HK_STOCK", "secid": "116.00700", "stockName": "腾讯控股"}
+    hk_outcome = await FxEvidenceProvider(_FakeFx()).gather(hk_task)
+    assert len(hk_outcome.items) == 1
+    item = hk_outcome.items[0]
+    assert item.source_type == "FX"
+    assert item.trust_level == TRUST_FILED
+    assert "1 HKD = 0.9200 CNY" in item.content
+    assert "1 CNY ≈ 1.0870 HKD" in item.content

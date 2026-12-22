@@ -64,7 +64,7 @@ export default function PriceLadderRuler({
   const prefix = currency ? `${currency} ` : ''
 
   return (
-    <div className={compact ? 'mx-auto w-44 min-w-[160px]' : 'w-full'}>
+    <div className={compact ? 'mx-auto w-36 min-w-[136px]' : 'w-full'}>
       <div className={`relative rounded-full bg-line ${compact ? 'h-2' : 'h-2.5'}`}>
         {b1 !== undefined && (
           <div

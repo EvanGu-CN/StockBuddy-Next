@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
-import type { Market, ResearchLibraryItem, ResearchSourceType, ValuationLibraryDetail } from '../api/types'
+import type { Market, ResearchLibraryItem, ResearchSourceType, Stock, ValuationLibraryDetail } from '../api/types'
+import ApplyLadderModal from '../components/ApplyLadderModal'
+import { ExampleBadge } from '../components/StatusPill'
 import { useConfirm } from '../components/ConfirmDialog'
 import { useCompanyDrawer } from '../components/CompanyDrawer'
 import AgentTracePanel from '../components/research/AgentTracePanel'
@@ -16,9 +18,9 @@ import { useToast } from '../components/Toast'
 import { EvidencePanel, ScenarioCards } from '../components/ValuationResult'
 import { clearDraft, draftSlot, loadDraft, saveDraft, useUnsavedGuard } from '../lib/draft'
 import { errorText } from '../lib/errors'
-import { EMPTY, formatDateTime, formatNumber } from '../lib/format'
-import { RESEARCH_SOURCE_LABELS as SOURCE_LABELS } from '../lib/research'
-import { displayStockCode, normalizeStockSearchQuery, toInternalSecid } from '../lib/stockCode'
+import { EMPTY, formatDateTime, formatMoneyPrice, formatNumber } from '../lib/format'
+import { formatLibrarySummary, formatResearchTitle, RESEARCH_SOURCE_LABELS as SOURCE_LABELS } from '../lib/research'
+import { displayStockCode, normalizeStockSearchQuery, toInternalSecid, uncertaintyLabel } from '../lib/stockCode'
 
 const IMPORT_DRAFT_KEY = draftSlot('research-import')
 
@@ -56,29 +58,44 @@ function marketDisplay(market: Market): string {
 }
 
 /** 估值成果是只读视图：直接读 ai_valuations，没有版本历史，也不接受写入。 */
-function ValuationDetailPanel({ detail }: { detail: ValuationLibraryDetail }) {
+function ValuationDetailPanel({
+  detail,
+  matchedStock,
+  onApplyClick,
+}: {
+  detail: ValuationLibraryDetail
+  matchedStock: Stock | null
+  onApplyClick: () => void
+}) {
   const { openCompany } = useCompanyDrawer()
+  const refBuy = detail.referenceBuy ?? []
+  const refSell = detail.referenceSell ?? []
+  const hasLadder = refBuy.length > 0 || refSell.length > 0
+  const askHref = `/research/ask?market=${encodeURIComponent(detail.market)}&secid=${encodeURIComponent(detail.secid)}&valuationId=${detail.id}`
+  const currentPrice =
+    matchedStock?.quote?.last != null && Number.isFinite(Number(matchedStock.quote.last))
+      ? Number(matchedStock.quote.last)
+      : null
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
         <div>
           <h2 className="text-xl font-bold text-fg">{detail.stockName} · AI 估值报告</h2>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-            <span className="pill bg-surface text-fg-muted">只读视图</span>
             <span className="pill bg-ai-bg text-ai">{modeLabel(detail.valuationMode)}</span>
             {detail.structureStatus === 'DEGRADED_TEXT_ONLY' && (
               <span className="pill bg-warning/15 text-warning">降级文本</span>
             )}
             <span className="num">
               {marketDisplay(detail.market)} · {displayStockCode(detail.secid)} · 数据时点 {detail.dataAsOf ?? EMPTY} · 生成{' '}
-              {formatDateTime(detail.createdAt)} · 引擎 {detail.engineVersion ?? EMPTY}
+              {formatDateTime(detail.createdAt)}
             </span>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className="btn-ghost min-h-[32px] px-3 py-1 text-xs"
+            className="btn-ghost min-h-[32px] whitespace-nowrap px-3 py-1 text-xs"
             onClick={() =>
               openCompany({ market: detail.market, secid: detail.secid, name: detail.stockName })
             }
@@ -86,7 +103,7 @@ function ValuationDetailPanel({ detail }: { detail: ValuationLibraryDetail }) {
             公司上下文
           </button>
           <a
-            className="btn-ghost min-h-[32px] px-3 py-1 text-xs"
+            className="btn-ghost min-h-[32px] whitespace-nowrap px-3 py-1 text-xs"
             href={api.researchLibrary.valuationDownloadUrl(detail.id)}
             target="_blank"
             rel="noreferrer"
@@ -94,20 +111,20 @@ function ValuationDetailPanel({ detail }: { detail: ValuationLibraryDetail }) {
             下载 .md
           </a>
           <Link
-            className="btn-ghost min-h-[32px] px-3 py-1 text-xs"
-            to="/research/ask"
+            className="btn-ghost min-h-[32px] whitespace-nowrap px-3 py-1 text-xs"
+            to={askHref}
           >
             问段永平
           </Link>
           <Link
-            className="btn-primary min-h-[32px] px-3 py-1 text-xs"
+            className="btn-primary min-h-[32px] whitespace-nowrap px-3 py-1 text-xs"
             to={
               typeof detail.watchlistStockId === 'number'
                 ? `/valuation?stocks=${detail.watchlistStockId}`
                 : '/valuation'
             }
           >
-            去 AI 估值
+            重新估值
           </Link>
         </div>
       </div>
@@ -116,16 +133,66 @@ function ValuationDetailPanel({ detail }: { detail: ValuationLibraryDetail }) {
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="text-xs font-semibold text-ai">加权内在现值（服务端按概率复算）</div>
           <div className="num text-2xl font-bold text-fg">
-            {detail.currency} {detail.weightedValue === null ? EMPTY : formatNumber(detail.weightedValue)}
+            {detail.weightedValue === null ? EMPTY : formatMoneyPrice(detail.weightedValue, detail.currency)}
           </div>
         </div>
-        <div className="mt-1 text-xs text-fg-muted">不确定性：{detail.uncertainty ?? EMPTY}</div>
+        <div className="mt-1 text-xs text-fg-muted">
+          不确定性：{uncertaintyLabel(detail.uncertainty)}
+        </div>
       </div>
 
       <div>
         <div className="label">三情景区间</div>
-        <ScenarioCards scenariosJson={detail.scenariosJson} currency={detail.currency} />
+        <ScenarioCards
+          scenariosJson={detail.scenariosJson}
+          currency={detail.currency}
+          currentPrice={currentPrice}
+        />
       </div>
+
+      {hasLadder && (
+        <div className="space-y-2 rounded-xl border border-line bg-surface p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-fg">参考分档（只读）</div>
+              <div className="text-[11px] text-fg-muted">
+                由估值结果按交易所最小价位推导；确认应用前不会自动修改你的自选档位。
+              </div>
+            </div>
+            {matchedStock !== null && (
+              <button
+                type="button"
+                className="btn-primary min-h-[30px] whitespace-nowrap px-3 py-1 text-xs"
+                onClick={onApplyClick}
+              >
+                应用到自选档位
+              </button>
+            )}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="rounded-lg border border-line/70 bg-panel p-2.5 text-xs">
+              <div className="mb-1.5 text-[11px] font-semibold text-down">参考买入档（B1–B5）</div>
+              <div className="flex flex-wrap gap-1.5">
+                {refBuy.map((price, idx) => (
+                  <span key={`b-${idx}`} className="num rounded bg-down/10 px-2 py-0.5 text-[11px] text-down">
+                    B{idx + 1} {formatNumber(price)}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line/70 bg-panel p-2.5 text-xs">
+              <div className="mb-1.5 text-[11px] font-semibold text-up">参考卖出档（S1–S5）</div>
+              <div className="flex flex-wrap gap-1.5">
+                {refSell.map((price, idx) => (
+                  <span key={`s-${idx}`} className="num rounded bg-up/10 px-2 py-0.5 text-[11px] text-up">
+                    S{idx + 1} {formatNumber(price)}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div>
         <div className="label">可追溯证据链</div>
@@ -154,7 +221,7 @@ function ValuationDetailPanel({ detail }: { detail: ValuationLibraryDetail }) {
       </div>
 
       <p className="text-xs text-fg-muted">
-        只读视图直接读取估值表，不复制到研报表：因此没有版本历史，也不能追加版本或删除；下载的 .md 与本页同源。
+        下载的 .md 报告与本页数据完全一致。
       </p>
     </div>
   )
@@ -190,6 +257,24 @@ export default function ResearchLibraryPage() {
   const [contentMd, setContentMd] = useState(initialImport?.data.contentMd ?? '')
   const [revisionMd, setRevisionMd] = useState('')
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(initialImport?.savedAt ?? null)
+  const [applyOpen, setApplyOpen] = useState(false)
+
+  const watchlistQuery = useQuery({
+    queryKey: ['stocks', 'quote'],
+    queryFn: () => api.stocks.list({ include: 'quote' }),
+  })
+  const applyMutation = useMutation({
+    mutationFn: ({ valuationId, stockId }: { valuationId: number; stockId: number }) =>
+      api.valuations.apply(valuationId, stockId),
+    onSuccess: () => {
+      toast.success('已应用参考分档至自选股，并写入配置历史')
+      setApplyOpen(false)
+      void queryClient.invalidateQueries({ queryKey: ['stocks'] })
+      void queryClient.invalidateQueries({ queryKey: ['kline'] })
+      void queryClient.invalidateQueries({ queryKey: ['stock-history'] })
+    },
+    onError: (err) => toast.error(errorText(err, '应用参考分档失败')),
+  })
 
   useUnsavedGuard(title !== '' || summary !== '' || contentMd !== '')
 
@@ -217,7 +302,7 @@ export default function ResearchLibraryPage() {
     setSummary('')
     setContentMd('')
     setImportMarket('A_SHARE')
-    setImportSecid('1.601318')
+    setImportSecid('601318')
     setDraftSavedAt(null)
   }
 
@@ -353,6 +438,26 @@ export default function ResearchLibraryPage() {
     detail?.revisions.find((revision) => revision.revisionNo === detail.currentRevisionNo) ??
     null
   const items = listQuery.data ?? []
+  const stockNameByKey = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const s of watchlistQuery.data ?? []) {
+      map.set(`${s.market}:${s.secid}`, s.name)
+    }
+    return map
+  }, [watchlistQuery.data])
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of items) {
+      const normalized = formatResearchTitle(
+        item.title,
+        item.market,
+        item.secid,
+        stockNameByKey.get(`${item.market}:${item.secid}`),
+      ).text
+      counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
+    }
+    return counts
+  }, [items, stockNameByKey])
 
   return (
     <div className="space-y-6">
@@ -489,6 +594,11 @@ export default function ResearchLibraryPage() {
                 item.valuationId !== null
                   ? item.valuationId === selectedValuationId
                   : item.reportId !== null && item.reportId === selectedReportId
+              const stockName = stockNameByKey.get(`${item.market}:${item.secid}`)
+              const formattedTitle = formatResearchTitle(item.title, item.market, item.secid, stockName)
+              const isDup = (titleCounts.get(formattedTitle.text) ?? 0) > 1
+              const itemRefId = item.valuationId ?? item.reportId
+              const formattedSummary = formatLibrarySummary(item)
               return (
                 <div
                   key={item.id}
@@ -506,7 +616,17 @@ export default function ResearchLibraryPage() {
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-semibold text-fg">{item.title}</span>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {formattedTitle.isExample && <ExampleBadge />}
+                      <span className="truncate text-sm font-semibold text-fg">
+                        {formattedTitle.text}
+                      </span>
+                      {isDup && itemRefId !== null && (
+                        <span className="num shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium text-fg-muted">
+                          #{itemRefId}
+                        </span>
+                      )}
+                    </div>
                     <span className="pill shrink-0 border border-line bg-surface text-fg-muted">
                       {SOURCE_LABELS[item.sourceType] ?? item.sourceType}
                     </span>
@@ -521,17 +641,14 @@ export default function ResearchLibraryPage() {
                       title="打开公司上下文"
                       onClick={(event) => {
                         event.stopPropagation()
-                        openCompany({ market: item.market, secid: item.secid, name: item.title })
+                        openCompany({ market: item.market, secid: item.secid, name: stockName ?? formattedTitle.text })
                       }}
                     >
                       公司
                     </button>
                   </div>
-                  {item.summary !== null && (
-                    <div className="mt-1 truncate text-xs text-fg-muted">{item.summary}</div>
-                  )}
-                  {item.readOnly && (
-                    <div className="mt-1 text-xs text-fg-muted">只读视图（估值表，不复制数据）</div>
+                  {formattedSummary !== null && (
+                    <div className="mt-1 line-clamp-2 text-xs text-fg-muted">{formattedSummary}</div>
                   )}
                 </div>
               )
@@ -546,7 +663,7 @@ export default function ResearchLibraryPage() {
           </div>
         </section>
 
-        <section className="card xl:col-span-3 xl:sticky xl:top-20 xl:self-start xl:max-h-[calc(100vh-6rem)] xl:overflow-y-auto">
+        <section className="card xl:col-span-3 xl:self-start">
           {selectedReportId === 0 && selectedValuationId === 0 && (
             <EmptyState title="未选择成果" description="选择左侧成果查看研报正文与版本历史，或查看估值的三情景与证据链。" />
           )}
@@ -565,7 +682,15 @@ export default function ResearchLibraryPage() {
             />
           )}
           {selectedValuationId > 0 && valuationQuery.data !== undefined && (
-            <ValuationDetailPanel detail={valuationQuery.data} />
+            <ValuationDetailPanel
+              detail={valuationQuery.data}
+              matchedStock={
+                (watchlistQuery.data ?? []).find(
+                  (s) => s.market === valuationQuery.data!.market && s.secid === valuationQuery.data!.secid,
+                ) ?? null
+              }
+              onApplyClick={() => setApplyOpen(true)}
+            />
           )}
 
           {selectedReportId > 0 && detailQuery.isLoading && (
@@ -585,7 +710,14 @@ export default function ResearchLibraryPage() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-xl font-bold text-fg">{detail.title}</h2>
+                  <h2 className="text-xl font-bold text-fg">
+                    {formatResearchTitle(
+                      detail.title,
+                      detail.market,
+                      detail.secid,
+                      stockNameByKey.get(`${detail.market}:${detail.secid}`),
+                    ).text}
+                  </h2>
                   <div className="num mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
                     <span>
                       {SOURCE_LABELS[detail.sourceType] ?? detail.sourceType} · {marketDisplay(detail.market)} · {displayStockCode(detail.secid)} ·
@@ -600,9 +732,15 @@ export default function ResearchLibraryPage() {
                       )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    className="btn-ghost whitespace-nowrap"
+                    to={`/research/ask?market=${encodeURIComponent(detail.market)}&secid=${encodeURIComponent(detail.secid)}&reportId=${detail.id}`}
+                  >
+                    问段永平
+                  </Link>
                   <button
-                    className="btn-ghost"
+                    className="btn-ghost whitespace-nowrap"
                     onClick={() =>
                       openCompany({ market: detail.market, secid: detail.secid, name: detail.title })
                     }
@@ -676,6 +814,31 @@ export default function ResearchLibraryPage() {
           )}
         </section>
       </div>
+
+      <ApplyLadderModal
+        open={applyOpen}
+        target={
+          valuationQuery.data
+            ? {
+                valuationId: valuationQuery.data.id,
+                currency: valuationQuery.data.currency,
+                weightedValue: valuationQuery.data.weightedValue,
+                referenceBuy: valuationQuery.data.referenceBuy ?? [],
+                referenceSell: valuationQuery.data.referenceSell ?? [],
+              }
+            : null
+        }
+        stock={
+          valuationQuery.data
+            ? (watchlistQuery.data ?? []).find(
+                (s) => s.market === valuationQuery.data!.market && s.secid === valuationQuery.data!.secid,
+              ) ?? null
+            : null
+        }
+        pending={applyMutation.isPending}
+        onClose={() => setApplyOpen(false)}
+        onConfirm={(valuationId, stockId) => applyMutation.mutate({ valuationId, stockId })}
+      />
     </div>
   )
 }

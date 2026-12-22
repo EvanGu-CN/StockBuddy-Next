@@ -180,7 +180,9 @@ class ResearchLibraryControllerTest {
                 .andExpect(jsonPath("$.data.structureStatus").value("OK"))
                 .andExpect(jsonPath("$.data.fullReportMd").value("# 估值报告\n\nStage 1 纪要"))
                 .andExpect(jsonPath("$.data.valuationMode").value("COMPREHENSIVE"))
-                .andExpect(jsonPath("$.data.engineVersion").value("v2.0.0"));
+                .andExpect(jsonPath("$.data.engineVersion").value("v2.0.0"))
+                .andExpect(jsonPath("$.data.referenceBuy").isArray())
+                .andExpect(jsonPath("$.data.referenceSell").isArray());
 
         MvcResult download = mockMvc.perform(get("/api/v2/research/reports/valuation/" + valuationId + "/download")
                         .header("Authorization", "Bearer " + token))

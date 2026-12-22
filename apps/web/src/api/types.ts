@@ -227,6 +227,11 @@ export interface PortfolioSummary {
   fxNote: string
   asOf: string
   currencies: CurrencySummary[]
+  referenceFxRate?: number | null
+  referenceFxPair?: string | null
+  referenceFxAsOf?: string | null
+  referenceFxStale?: boolean | null
+  quotes?: Record<string, number> | null
 }
 
 export type TaskKind = 'JOB' | 'BATCH'
@@ -242,6 +247,16 @@ export interface TaskCenterItem {
   pointsCharged: number
   createdAt: string | null
   finishedAt: string | null
+  title?: string | null
+  targetSummary?: string | null
+  successCount?: number
+  failedCount?: number
+  refundedPoints?: number
+  netPointsCharged?: number
+  aiSource?: string | null
+  resultType?: string | null
+  resultId?: string | number | null
+  conversationId?: number | null
 }
 
 export interface JobStep {
@@ -508,6 +523,10 @@ export interface RagHit {
   isTable: boolean | null
   market: Market
   secid: string
+  docUid?: string | null
+  documentTitle?: string | null
+  fileName?: string | null
+  sourceUrl?: string | null
 }
 
 export interface RagConflictValue {
@@ -865,6 +884,9 @@ export interface ValuationLibraryDetail {
   watchlistStockId: number | null
   batchId: string | null
   createdAt: string
+  referenceBuy?: number[]
+  referenceSell?: number[]
+  tickRule?: string | null
 }
 
 export interface RevisionView {
@@ -1023,6 +1045,7 @@ export interface SystemLimits {
   valuationUnitPoints: number
   researchUnitPoints: number
   askDypPoints: number
+  holdingHealthPoints?: number
   weeklyPointsLimit: number
   maxConcurrentBatches: number
   rateLimitPerMinute: number

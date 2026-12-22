@@ -129,6 +129,12 @@ public class PointLedgerService {
      */
     @Transactional
     public boolean refundItemIdempotently(Long userId, Long taskItemId, int points, String idempotencyKey) {
+        return refundItemIdempotently(userId, taskItemId, points, idempotencyKey, null);
+    }
+
+    @Transactional
+    public boolean refundItemIdempotently(Long userId, Long taskItemId, int points,
+                                          String idempotencyKey, String customDetail) {
         if (ledgerExists(idempotencyKey)) {
             return false;
         }
@@ -142,18 +148,21 @@ public class PointLedgerService {
         if (delta > 0) {
             accountMapper.updateBalance(userId, capped, account.getPeriodStart());
         }
-        recordLedger(userId, delta, capped, "ITEM_REFUND", String.valueOf(taskItemId), idempotencyKey,
-                "任务失败/取消退款 " + delta + " 积分");
+        String detail = (customDetail != null && !customDetail.isBlank())
+                ? customDetail
+                : "任务失败/取消退款 " + delta + " 积分";
+        recordLedger(userId, delta, capped, "ITEM_REFUND", String.valueOf(taskItemId), idempotencyKey, detail);
         return true;
     }
 
-    /**
-     * Idempotent refund of a whole job. The caller has already CASed the job to a terminal
-     * failure state; the ledger idempotency key is the second line of defence. The refunded
-     * balance never exceeds the current 7-day quota ceiling.
-     */
     @Transactional
     public boolean refundJobIdempotently(Long userId, String jobId, int points, String idempotencyKey) {
+        return refundJobIdempotently(userId, jobId, points, idempotencyKey, null);
+    }
+
+    @Transactional
+    public boolean refundJobIdempotently(Long userId, String jobId, int points,
+                                         String idempotencyKey, String customDetail) {
         if (points <= 0 || ledgerExists(idempotencyKey)) {
             return false;
         }
@@ -163,8 +172,10 @@ public class PointLedgerService {
         if (delta > 0) {
             accountMapper.updateBalance(userId, capped, account.getPeriodStart());
         }
-        recordLedger(userId, delta, capped, "JOB_REFUND", jobId, idempotencyKey,
-                "AI 任务失败/取消退款 " + delta + " 积分");
+        String detail = (customDetail != null && !customDetail.isBlank())
+                ? customDetail
+                : "AI 任务失败/取消退款 " + delta + " 积分";
+        recordLedger(userId, delta, capped, "JOB_REFUND", jobId, idempotencyKey, detail);
         return true;
     }
 

@@ -97,14 +97,28 @@ def rerank_candidates(query: str, candidates: list[dict[str, Any]],
                  + WEIGHTS["retrieval"] * retrieval)
 
         reasons: list[str] = []
+        source_labels = {
+            "ANNUAL_REPORT": "年报",
+            "INTERIM_REPORT": "中报",
+            "QUARTERLY_REPORT": "季报",
+            "ANNOUNCEMENT": "公告",
+            "RESEARCH": "研报",
+            "OTHER": "文档",
+        }
+        freshness_labels = {
+            "FRESH": "最新",
+            "RECENT": "较新",
+            "AGING": "较旧",
+            "STALE": "过期",
+        }
         if lexical >= 0.5:
             reasons.append(f"词项覆盖 {lexical:.2f}")
         if phrase >= 0.5:
             reasons.append(f"短语命中 {phrase:.2f}")
         if source_type in OFFICIAL_SOURCES:
-            reasons.append(f"官方披露 {source_type}")
+            reasons.append(f"官方披露 · {source_labels.get(source_type, '公告')}")
         if state != UNKNOWN:
-            reasons.append(f"时效性 {state}")
+            reasons.append(f"时效性 · {freshness_labels.get(state, state)}")
         if section_hit:
             reasons.append("章节命中")
         if not reasons:

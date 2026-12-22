@@ -15,7 +15,7 @@ import { useToast } from '../components/Toast'
 import SectionNav, { type MarketSectionAnchor } from '../components/market/SectionNav'
 import ValuationSparkline from '../components/market/ValuationSparkline'
 import { errorText } from '../lib/errors'
-import { EMPTY, formatDateTime, formatNumber, formatPct, formatSignedPct, trendClass } from '../lib/format'
+import { EMPTY, formatCompactMoney, formatDateTime, formatNumber, formatPct, formatSignedPct, trendClass } from '../lib/format'
 
 /** 段锚点保持模块级常量：SectionNav 的 IntersectionObserver 依赖引用稳定。 */
 const SECTIONS: MarketSectionAnchor[] = [
@@ -58,16 +58,50 @@ function StatusPill({ status }: { status: string }) {
   return <span className={`pill ${STATUS_STYLES[status] ?? 'bg-slate-500/15 text-slate-300'}`}>{statusLabel(status)}</span>
 }
 
-/** 成交额 / 市值 / 主力净流入：按亿 / 万缩写，缺失一律 —（不补零）。 */
+/** 成交额 / 市值 / 主力净流入：按亿 / 万缩写，负号前置，缺失一律 —（不补零）。 */
 function formatAmount(value: number | null, currency?: string | null): string {
-  if (value === null) {
-    return EMPTY
+  return formatCompactMoney(value, currency, 2)
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  TENCENT: '腾讯行情',
+  SINA: '新浪财经',
+  CSINDEX: '中证指数',
+  EASTMONEY: '东方财富',
+}
+
+const SECTION_LABELS: Record<string, string> = {
+  indices: 'A 股核心指数',
+  external: '港股与海外指数',
+  valuations: '指数估值分位',
+  breadth: '资金与市场广度',
+  sectors: '行业与风格',
+}
+
+const METHOD_LABELS: Record<string, string> = {
+  PAGE_BINARY_SEARCH: '全市场盘中统计',
+}
+
+function formatMarketTime(asOf: string | null | undefined, tradeDate: string | null | undefined): string {
+  if (asOf && /^\d{4}-\d{2}-\d{2}$/.test(asOf.trim())) {
+    return `${asOf.replace(/-/g, '/')} 收盘`
   }
-  const absolute = Math.abs(value)
-  const divisor = absolute >= 1e8 ? 1e8 : absolute >= 1e4 ? 1e4 : 1
-  const unit = absolute >= 1e8 ? ' 亿' : absolute >= 1e4 ? ' 万' : ''
-  const symbol = currency === 'CNY' ? '¥' : currency === 'HKD' ? 'HK$' : currency === 'USD' ? '$' : ''
-  return `${symbol}${formatNumber(value / divisor, 2)}${unit}`
+  if (asOf) {
+    return formatDateTime(asOf)
+  }
+  if (tradeDate) {
+    return `${tradeDate.replace(/-/g, '/')} 收盘`
+  }
+  return EMPTY
+}
+
+function formatLagTag(tradeDate: string | null | undefined): string | null {
+  if (!tradeDate) return null
+  const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
+  if (tradeDate < todayStr) {
+    return `昨日/历史 (${tradeDate})`
+  }
+  return null
 }
 
 /** 段外壳：统一渲染标题、源 / 时点 / 状态，并处理该段自己的失败与空态。 */
@@ -87,6 +121,7 @@ function SectionShell({
   children: React.ReactNode
 }) {
   const data = section.data
+
   return (
     <section id={id} className="card scroll-mt-32 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -103,9 +138,15 @@ function SectionShell({
               {section.stale && <span className="pill bg-warning/15 text-warning">降级（上次成功快照）</span>}
             </>
           )}
-          {section.source !== null && <span className="pill bg-surface text-fg-muted">{section.source}</span>}
-          {section.tradeDate !== null && <span>交易日 {section.tradeDate}</span>}
-          {section.asOf !== null && <span>时点 {formatDateTime(section.asOf)}</span>}
+          {section.source !== null && (
+            <span className="pill bg-surface text-fg-muted">{SOURCE_LABELS[section.source] ?? section.source}</span>
+          )}
+          {formatLagTag(section.tradeDate) && (
+            <span className="pill bg-warning/10 text-warning">{formatLagTag(section.tradeDate)}</span>
+          )}
+          {(section.asOf !== null || section.tradeDate !== null) && (
+            <span>更新 {formatMarketTime(section.asOf, section.tradeDate)}</span>
+          )}
         </div>
       </div>
 
@@ -166,7 +207,7 @@ function IndexTable({ items }: { items: IndexQuoteView[] }) {
               <td className="px-3 py-2.5 text-center align-middle">
                 <div className="font-medium text-fg">{item.name}</div>
                 <div className="text-[11px] text-fg-muted">
-                  {item.code} · {item.emSecid} · {item.currency}
+                  {item.code} · {item.currency}
                 </div>
               </td>
               <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap">{formatNumber(item.last)}</td>
@@ -221,7 +262,7 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
           <thead className="border-b border-line bg-surface">
             <tr className="text-[11px] uppercase tracking-wider text-fg-muted">
               <th className="px-3 py-2.5 text-center">指数</th>
-              <th className="px-3 py-2.5 text-center">估值倍数（peg）</th>
+              <th className="px-3 py-2.5 text-center">估值倍数（近似 PE）</th>
               <th className="px-3 py-2.5 text-center">5 年分位</th>
               <th className="px-3 py-2.5 text-center">样本数</th>
               <th className="px-3 py-2.5 text-center">最新交易日</th>
@@ -266,10 +307,10 @@ function ValuationSection({ items }: { items: IndexValuationView[] }) {
         <div className="rounded-xl border border-line bg-surface/60 p-3">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
             <div className="text-xs font-medium text-fg">
-              {current.name} · 估值倍数（中证源字段 peg，量级近似 PE）{current.window} 序列
+              {current.name} · 估值倍数（近似 PE）{current.window} 序列
             </div>
             <div className="text-[11px] text-fg-muted">
-              源字段名为 peg（中证指数公开源，数值量级接近市盈率）；免费源不含 PB，故不做 PB 分位
+              来源：中证指数公开序列；暂不包含 PB 分位
             </div>
           </div>
           <ValuationSparkline points={current.series} />
@@ -461,8 +502,10 @@ export default function MarketPage() {
                 </div>
                 <div className="rounded-xl border border-line bg-ink/40 p-3">
                   <div className="label">统计口径</div>
-                  <div className="mt-1 text-xs text-slate-300">{data.breadth.data?.method ?? EMPTY}</div>
-                  <div className="mt-1 text-[11px] text-slate-500">{data.breadth.data?.note ?? '页级二分 + 快照落库'}</div>
+                  <div className="mt-1 text-xs text-slate-300">
+                    {data.breadth.data?.method ? (METHOD_LABELS[data.breadth.data.method] ?? data.breadth.data.method) : EMPTY}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">涨跌家数与涨跌停池汇总</div>
                 </div>
               </div>
               <p className="text-[11px] text-slate-500">
@@ -498,54 +541,55 @@ export default function MarketPage() {
               </div>
             </SectionShell>
 
-            <SectionShell
-              id="market-coverage"
-              title="数据源与口径"
-              description="每段的来源、时点与状态；没有免费源的指标在此显式列出"
-              section={data.coverage}
-              onRetry={retry}
-            >
-              <div className="overflow-x-auto rounded-xl border border-line">
-                <table className="w-full text-center text-xs">
-                  <thead className="border-b border-line bg-surface">
-                    <tr className="text-[11px] uppercase tracking-wider text-fg-muted">
-                      <th className="px-3 py-2.5 text-center">段</th>
-                      <th className="px-3 py-2.5 text-center">来源</th>
-                      <th className="px-3 py-2.5 text-center">状态</th>
-                      <th className="px-3 py-2.5 text-center">时点 / 交易日</th>
-                      <th className="px-3 py-2.5 text-center">说明</th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-fg">
-                    {(data.coverage.data?.sources ?? []).map((source) => (
-                      <tr key={source.section} className="border-t border-line/60">
-                        <td className="px-3 py-2.5 text-center align-middle font-medium">{source.section}</td>
-                        <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">{source.source ?? EMPTY}</td>
-                        <td className="px-3 py-2.5 text-center align-middle">
-                          <StatusPill status={source.status} />
-                        </td>
-                        <td className="num px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
-                          {source.asOf != null && source.asOf !== '' ? formatDateTime(source.asOf) : EMPTY}
-                          {source.tradeDate != null && source.tradeDate !== '' ? ` · ${source.tradeDate}` : ''}
-                        </td>
-                        <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
-                          {source.stale ? '降级（上次成功快照）' : ''}
-                          {source.error != null && source.error !== '' ? source.error : source.stale ? '' : EMPTY}
-                        </td>
+            <details id="market-coverage" className="card scroll-mt-32">
+              <summary className="cursor-pointer select-none text-sm font-bold text-fg">
+                口径与数据说明（展开查看来源与未接入指标）
+              </summary>
+              <div className="mt-3 space-y-3">
+                <div className="overflow-x-auto rounded-xl border border-line">
+                  <table className="w-full text-center text-xs">
+                    <thead className="border-b border-line bg-surface">
+                      <tr className="text-[11px] uppercase tracking-wider text-fg-muted">
+                        <th className="px-3 py-2.5 text-center">模块</th>
+                        <th className="px-3 py-2.5 text-center">来源</th>
+                        <th className="px-3 py-2.5 text-center">状态</th>
+                        <th className="px-3 py-2.5 text-center">更新时间</th>
+                        <th className="px-3 py-2.5 text-center">说明</th>
                       </tr>
+                    </thead>
+                    <tbody className="text-fg">
+                      {(data.coverage.data?.sources ?? []).map((source) => (
+                        <tr key={source.section} className="border-t border-line/60">
+                          <td className="px-3 py-2.5 text-center align-middle font-medium">
+                            {SECTION_LABELS[source.section] ?? source.section}
+                          </td>
+                          <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
+                            {source.source ? (SOURCE_LABELS[source.source] ?? source.source) : EMPTY}
+                          </td>
+                          <td className="px-3 py-2.5 text-center align-middle">
+                            <StatusPill status={source.status} />
+                          </td>
+                          <td className="num px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
+                            {formatMarketTime(source.asOf, source.tradeDate)}
+                          </td>
+                          <td className="px-3 py-2.5 text-center align-middle text-[11px] text-fg-muted">
+                            {source.stale ? '缓存快照' : source.error ? '暂不可用' : '正常'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="rounded-xl border border-line bg-ink/40 p-3">
+                  <div className="label">暂未接入的指标（不补零、不估算）</div>
+                  <ul className="mt-2 space-y-1 text-xs text-slate-400">
+                    {(data.coverage.data?.unavailable ?? []).map((entry) => (
+                      <li key={entry}>· {entry}</li>
                     ))}
-                  </tbody>
-                </table>
+                  </ul>
+                </div>
               </div>
-              <div className="rounded-xl border border-line bg-ink/40 p-3">
-                <div className="label">未接入的指标（如实说明，不补零不估算）</div>
-                <ul className="mt-2 space-y-1 text-xs text-slate-400">
-                  {(data.coverage.data?.unavailable ?? []).map((entry) => (
-                    <li key={entry}>· {entry}</li>
-                  ))}
-                </ul>
-              </div>
-            </SectionShell>
+            </details>
           </div>
         )}
       </QueryGate>

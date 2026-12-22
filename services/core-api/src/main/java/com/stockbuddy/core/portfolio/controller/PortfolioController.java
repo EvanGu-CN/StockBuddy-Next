@@ -86,6 +86,12 @@ public class PortfolioController {
         return ApiResponse.ok(ledgerService.createTransaction(UserContext.requireUserId(), request));
     }
 
+    @PutMapping("/transactions/{id}")
+    public ApiResponse<TransactionView> updateTransaction(@PathVariable Long id,
+                                                          @Valid @RequestBody TransactionRequest request) {
+        return ApiResponse.ok(ledgerService.updateTransaction(UserContext.requireUserId(), id, request));
+    }
+
     @DeleteMapping("/transactions/{id}")
     public ApiResponse<Void> deleteTransaction(@PathVariable Long id) {
         ledgerService.deleteTransaction(UserContext.requireUserId(), id);

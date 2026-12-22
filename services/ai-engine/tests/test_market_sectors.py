@@ -143,39 +143,46 @@ async def test_sina_sector_provider_parses_decimal_pct_and_fails_over():
     with pytest.raises(ValueError):
         ensure_sina_sector_host("https://evil.example.com/api")
 
-    async def sina_get(url: str) -> str:
-        if "asc=1" in url:
-            return json.dumps([{
+    calls = 0
+
+    async def sina_get(_url: str) -> str:
+        nonlocal calls
+        calls += 1
+        return json.dumps([
+            {
                 "category": "new_ysbz", "name": "印刷包装",
                 "avg_price": "4.9635", "avg_changeratio": "-0.0172674",
                 "netamount": "-461088576.5600",
-            }])
-        if "sort=netamount" in url:
-            return json.dumps([{
+            },
+            {
                 "category": "new_dlhy", "name": "电力行业",
                 "avg_price": "8.4666", "avg_changeratio": "0.0036282",
                 "netamount": "1788897561.7100",
-            }])
-        return json.dumps([{
-            "category": "new_jtys", "name": "交通运输",
-            "avg_price": "7.2989", "avg_changeratio": "0.0158018",
-            "netamount": "291120135.3500",
-        }])
+            },
+            {
+                "category": "new_jtys", "name": "交通运输",
+                "avg_price": "7.2989", "avg_changeratio": "0.0158018",
+                "netamount": "291120135.3500",
+            },
+        ])
 
     sina = SinaSectorProvider(
         http_get=sina_get,
         clock=lambda: datetime(2026, 12, 18, 14, 40, tzinfo=SHANGHAI),
         sleep=_no_sleep,
     )
-    res = await sina.fetch(5)
+    res = await sina.fetch(1)
 
+    assert calls == 1
     assert res["source"] == "SINA"
     assert res["error"] is None
     assert [it["kind"] for it in res["items"]] == [KIND_GAINER, KIND_LOSER, KIND_INFLOW]
     assert res["items"][0]["code"] == "new_jtys"
     assert res["items"][0]["changePct"] == "1.58"
     assert res["items"][0]["marketCap"] is None
+    assert res["items"][1]["code"] == "new_ysbz"
     assert res["items"][1]["changePct"] == "-1.73"
+    assert res["items"][2]["code"] == "new_dlhy"
     assert res["items"][2]["mainNetInflow"] == "1788897561.7100"
 
     async def broken_sina(_url: str) -> str:

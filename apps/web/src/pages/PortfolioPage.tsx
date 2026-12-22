@@ -6,6 +6,7 @@ import { useDefaultAiSource } from '../api/hooks'
 import type {
   Currency,
   Holding,
+  HoldingTransaction,
   HoldingUpsert,
   JobDetail,
   Market,
@@ -28,10 +29,12 @@ import {
   formatMoney,
   formatNumber,
   formatPct,
+  formatPrice,
   formatSignedPct,
+  normalizeHealthReportMarkdown,
   trendClass,
 } from '../lib/format'
-import { displayStockCode, normalizeStockSearchQuery } from '../lib/stockCode'
+import { displayStockCode, normalizeStockSearchQuery, toInternalSecid } from '../lib/stockCode'
 
 type PortfolioTab = 'overview' | 'ledger' | 'insights' | 'calendar' | 'health'
 
@@ -65,7 +68,7 @@ function emptyHolding(): HoldingForm {
   return {
     stockName: '',
     market: 'A_SHARE',
-    secid: '1.601318',
+    secid: '',
     quantity: '0',
     averageCost: '0',
     targetWeightPct: '',
@@ -76,7 +79,7 @@ function toHoldingForm(holding: Holding): HoldingForm {
   return {
     stockName: holding.stockName,
     market: holding.market,
-    secid: holding.secid,
+    secid: displayStockCode(holding.secid),
     quantity: String(holding.quantity),
     averageCost: String(holding.averageCost),
     targetWeightPct: holding.targetWeightPct === null ? '' : String(holding.targetWeightPct),
@@ -97,6 +100,20 @@ function parseQuoteLast(stock: Stock | undefined): number | null {
   }
   const num = Number(raw)
   return Number.isFinite(num) && num > 0 ? num : null
+}
+
+/** 优先使用 summary 返回的同一时刻行情快照，保证顶部账户卡片与持仓表市值完全一致。 */
+function resolveHoldingPrice(
+  holding: Holding,
+  summaryQuotes: Record<string, number> | null | undefined,
+  stockByKey: Map<string, Stock>,
+): number | null {
+  const key = `${holding.market}:${holding.secid}`
+  const fromSummary = summaryQuotes?.[key]
+  if (typeof fromSummary === 'number' && Number.isFinite(fromSummary) && fromSummary > 0) {
+    return fromSummary
+  }
+  return parseQuoteLast(stockByKey.get(key))
 }
 
 export default function PortfolioPage() {
@@ -131,6 +148,7 @@ export default function PortfolioPage() {
   // Drawers & Modals
   const [tradeOpen, setTradeOpen] = useState(false)
   const [tradeInitialHoldingId, setTradeInitialHoldingId] = useState<number | null>(null)
+  const [editingTx, setEditingTx] = useState<HoldingTransaction | null>(null)
   const [activeHoldingId, setActiveHoldingId] = useState<number | null>(null)
   const [cashModalOpen, setCashModalOpen] = useState(false)
   const [cashDraft, setCashDraft] = useState<Record<Currency, string>>({ CNY: '', HKD: '' })
@@ -167,6 +185,7 @@ export default function PortfolioPage() {
   const holdings = holdingsQuery.data ?? []
   const transactions = transactionsQuery.data ?? []
   const summaries = summaryQuery.data?.currencies ?? []
+  const summaryQuotes = summaryQuery.data?.quotes ?? null
 
   const stockByKey = useMemo(() => {
     const map = new Map<string, Stock>()
@@ -292,19 +311,18 @@ export default function PortfolioPage() {
     }
   }, [healthJobQuery.data, queryClient])
 
-  // 计算同币种股票总市值与含现金总资产（统一作为实际 vs 目标仓位分母）
+  // 计算同币种股票总市值与含现金总资产（与 summary 共享同一行情快照）
   const marketTotalByCurrency = useMemo(() => {
     const totals: Record<Currency, number> = { CNY: 0, HKD: 0 }
     for (const h of holdings) {
       if (h.quantity <= 0) {
         continue
       }
-      const matched = stockByKey.get(`${h.market}:${h.secid}`)
-      const livePrice = parseQuoteLast(matched)
+      const livePrice = resolveHoldingPrice(h, summaryQuotes, stockByKey)
       totals[h.currency] += livePrice !== null ? livePrice * h.quantity : h.costValue
     }
     return totals
-  }, [holdings, stockByKey])
+  }, [holdings, summaryQuotes, stockByKey])
 
   const totalAssetsByCurrency = useMemo<Record<Currency, number>>(() => {
     return {
@@ -356,7 +374,7 @@ export default function PortfolioPage() {
           text: `${h.stockName} ${matched.decision.label}`,
         })
       } else if (h.targetWeightPct !== null && totalAssetsByCurrency[h.currency] > 0) {
-        const livePrice = parseQuoteLast(matched)
+        const livePrice = resolveHoldingPrice(h, summaryQuotes, stockByKey)
         const mv = livePrice !== null ? livePrice * h.quantity : h.costValue
         const actualPct = (mv / totalAssetsByCurrency[h.currency]) * 100
         const diff = actualPct - h.targetWeightPct
@@ -369,7 +387,7 @@ export default function PortfolioPage() {
       }
     }
     return list.slice(0, 4)
-  }, [filteredHoldings, stockByKey, totalAssetsByCurrency])
+  }, [filteredHoldings, summaryQuotes, stockByKey, totalAssetsByCurrency])
 
   // 交易账本筛选与分币种小计
   const filteredTransactions = useMemo(() => {
@@ -461,11 +479,13 @@ export default function PortfolioPage() {
         kind: 'TX',
         title: `${tx.stockName} · ${TX_LABELS[tx.txType]}`,
         detail:
-          tx.quantity > 0
-            ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatNumber(tx.price, 3)} ${tx.currency}`
-            : tx.cashAmount !== null
-              ? formatMoney(tx.cashAmount, tx.currency)
-              : tx.note ?? '—',
+          tx.txType === 'DIVIDEND' || tx.txType === 'FEE'
+            ? formatMoney(tx.cashAmount ?? tx.quantity * tx.price, tx.currency)
+            : tx.quantity > 0
+              ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatPrice(tx.price, tx.currency)} ${tx.currency}`
+              : tx.cashAmount !== null
+                ? formatMoney(tx.cashAmount, tx.currency)
+                : tx.note ?? '—',
         badge: tx.currency,
       })
     }
@@ -572,33 +592,65 @@ export default function PortfolioPage() {
     <div className="space-y-5">
       <PageHeader
         title="我的持仓"
-        subtitle="流水是唯一事实源，持仓数量与移动均价可由流水幂等重建；CNY 与 HKD 分币种独立核算。"
+        subtitle={
+          <span>
+            按人民币与港币分别核算持仓、现金与真实年化收益，A/H 账户独立展示。
+            {summaryQuery.data?.referenceFxRate != null && (
+              <span className="num ml-2 inline-flex items-center rounded bg-surface px-1.5 py-0.5 text-[11px] text-fg-muted">
+                参考汇率 {summaryQuery.data.referenceFxPair ?? 'HKD/CNY'}{' '}
+                {Number(summaryQuery.data.referenceFxRate).toFixed(4)}（仅参考，不参与合并）
+              </span>
+            )}
+          </span>
+        }
         actions={
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn-ghost" onClick={() => setCashModalOpen(true)}>
-              校准资金
-            </button>
-            <button type="button" className="btn-ghost" onClick={openCreateHolding}>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-ghost whitespace-nowrap" onClick={openCreateHolding}>
               新增持仓
             </button>
             <button
               type="button"
-              className="btn-ghost"
-              disabled={rebuildMutation.isPending}
-              onClick={() => rebuildMutation.mutate()}
-            >
-              {rebuildMutation.isPending ? '重建中…' : '重建账本'}
-            </button>
-            <button
-              type="button"
-              className="btn-primary"
+              className="btn-primary whitespace-nowrap"
               onClick={() => {
+                setEditingTx(null)
                 setTradeInitialHoldingId(null)
                 setTradeOpen(true)
               }}
             >
               + 记一笔
             </button>
+            <details className="relative">
+              <summary
+                className="btn-ghost list-none cursor-pointer px-2.5"
+                aria-label="更多账本操作"
+              >
+                …
+              </summary>
+              <div className="absolute right-0 z-30 mt-1 w-40 rounded-lg border border-line bg-panel p-1 shadow-pop text-left">
+                <button
+                  type="button"
+                  className="block w-full rounded px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface"
+                  onClick={() => setCashModalOpen(true)}
+                >
+                  校准双币种现金
+                </button>
+                <button
+                  type="button"
+                  className="block w-full rounded px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface disabled:opacity-50"
+                  disabled={rebuildMutation.isPending}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: '按交易流水重新核对持仓均价？',
+                      description: '不会清空任何流水或现金记录，仅根据现有交易流水重新计算持仓股数与均价。',
+                      confirmText: '开始核对',
+                    })
+                    if (ok) rebuildMutation.mutate()
+                  }}
+                >
+                  {rebuildMutation.isPending ? '重算中…' : '按流水重算均价'}
+                </button>
+              </div>
+            </details>
           </div>
         }
       />
@@ -710,7 +762,7 @@ export default function PortfolioPage() {
                     </div>
                     <div>
                       <div className="text-fg-muted" title="内部年化收益率 (XIRR)">年化收益率</div>
-                      <div className="num mt-0.5 text-base font-bold text-ai">
+                      <div className={`num mt-0.5 text-base font-bold ${trendClass(summary.xirr)}`}>
                         {formatPct(summary.xirr)}
                       </div>
                     </div>
@@ -786,7 +838,7 @@ export default function PortfolioPage() {
               <tbody className="divide-y divide-line">
                 {filteredHoldings.map((holding) => {
                   const matched = stockByKey.get(`${holding.market}:${holding.secid}`)
-                  const livePrice = parseQuoteLast(matched)
+                  const livePrice = resolveHoldingPrice(holding, summaryQuotes, stockByKey)
                   const marketVal = livePrice !== null ? livePrice * holding.quantity : holding.costValue
                   const pnl = livePrice !== null ? (livePrice - holding.averageCost) * holding.quantity : null
                   const pnlPct =
@@ -824,16 +876,16 @@ export default function PortfolioPage() {
 
                       <td className="num px-3 py-3 text-center align-middle whitespace-nowrap">
                         <div className="font-semibold text-fg">
-                          {livePrice === null ? EMPTY : formatNumber(livePrice, 3)}
+                          {livePrice === null ? EMPTY : formatPrice(livePrice, holding.currency)}
                         </div>
                         <div className="text-xs text-fg-muted">
-                          成本 {formatNumber(holding.averageCost, 3)}
+                          成本 {formatPrice(holding.averageCost, holding.currency)}
                         </div>
                       </td>
 
                       <td className="num px-3 py-3 text-center align-middle whitespace-nowrap">
                         <div className="font-semibold text-fg">
-                          {holding.currency} {formatNumber(marketVal, 0)}
+                          {formatMoney(marketVal, holding.currency, 2)}
                         </div>
                         <div className="text-xs text-fg-muted">
                           {formatNumber(holding.quantity, 0)} 股
@@ -874,7 +926,7 @@ export default function PortfolioPage() {
 
                       <td className="num px-3 py-3 text-center align-middle whitespace-nowrap">
                         <div className={`font-semibold ${trendClass(pnl)}`}>
-                          {pnl === null ? EMPTY : formatNumber(pnl, 0)}
+                          {pnl === null ? EMPTY : formatMoney(pnl, holding.currency, 2)}
                         </div>
                         <div className={`text-xs ${trendClass(pnlPct)}`}>
                           {pnlPct === null ? '缺现价' : formatSignedPct(pnlPct)}
@@ -931,8 +983,7 @@ export default function PortfolioPage() {
           {/* 手机端持仓卡片 */}
           <section className="space-y-3 lg:hidden">
             {filteredHoldings.map((holding) => {
-              const matched = stockByKey.get(`${holding.market}:${holding.secid}`)
-              const livePrice = parseQuoteLast(matched)
+              const livePrice = resolveHoldingPrice(holding, summaryQuotes, stockByKey)
               const marketVal = livePrice !== null ? livePrice * holding.quantity : holding.costValue
               const pnl = livePrice !== null ? (livePrice - holding.averageCost) * holding.quantity : null
               return (
@@ -950,10 +1001,10 @@ export default function PortfolioPage() {
                     </div>
                     <div className="num text-right">
                       <div className="font-bold text-fg">
-                        {holding.currency} {formatNumber(marketVal, 0)}
+                        {formatMoney(marketVal, holding.currency, 2)}
                       </div>
                       <div className={`text-xs ${trendClass(pnl)}`}>
-                        {pnl === null ? '缺现价' : formatMoney(pnl, holding.currency)}
+                        {pnl === null ? '缺现价' : formatMoney(pnl, holding.currency, 2)}
                       </div>
                     </div>
                   </div>
@@ -991,13 +1042,15 @@ export default function PortfolioPage() {
         <div className="space-y-4">
           <div className="card flex flex-wrap items-center gap-3 p-3.5">
             <input
-              className="input max-w-[240px]"
+              aria-label="搜索交易流水"
+              className="input !w-auto min-w-[200px] max-w-[260px] flex-1"
               placeholder="搜索标的 / 代码 / 备注…"
               value={ledgerKeyword}
               onChange={(event) => setLedgerKeyword(event.target.value)}
             />
             <select
-              className="input w-36"
+              aria-label="按市场筛选流水"
+              className="input !w-36 shrink-0"
               value={ledgerMarket}
               onChange={(event) => setLedgerMarket(event.target.value as 'ALL' | Market)}
             >
@@ -1006,7 +1059,8 @@ export default function PortfolioPage() {
               <option value="HK_STOCK">港股 (HKD)</option>
             </select>
             <select
-              className="input w-36"
+              aria-label="按交易类型筛选流水"
+              className="input !w-36 shrink-0"
               value={ledgerType}
               onChange={(event) => setLedgerType(event.target.value as 'ALL' | TransactionType)}
             >
@@ -1069,24 +1123,39 @@ export default function PortfolioPage() {
                       {TX_LABELS[tx.txType] ?? tx.txType}
                     </td>
                     <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg">
-                      {tx.quantity > 0
-                        ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatNumber(tx.price, 3)}`
-                        : tx.cashAmount !== null
-                          ? formatMoney(tx.cashAmount, tx.currency)
-                          : EMPTY}
+                      {tx.txType === 'DIVIDEND' || tx.txType === 'FEE'
+                        ? formatMoney(tx.cashAmount ?? tx.quantity * tx.price, tx.currency)
+                        : tx.quantity > 0
+                          ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatPrice(tx.price, tx.currency)}`
+                          : tx.cashAmount !== null
+                            ? formatMoney(tx.cashAmount, tx.currency)
+                            : EMPTY}
                     </td>
                     <td className={`num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs ${trendClass(tx.realizedPnl)}`}>
                       {tx.realizedPnl === null ? EMPTY : formatMoney(tx.realizedPnl, tx.currency)}
                     </td>
                     <td className="px-3 py-2.5 text-center align-middle text-xs text-fg-muted">{tx.note ?? EMPTY}</td>
                     <td className="px-3 py-2.5 text-center align-middle whitespace-nowrap">
-                      <button
-                        type="button"
-                        className="rounded-lg border border-danger/30 px-2.5 py-1 text-xs text-danger hover:bg-danger/10"
-                        onClick={() => void requestDeleteTx(tx.id, tx.stockName)}
-                      >
-                        删除
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="rounded-lg border border-line bg-panel px-2.5 py-1 text-xs text-fg hover:bg-surface"
+                          onClick={() => {
+                            setEditingTx(tx)
+                            setTradeInitialHoldingId(tx.holdingId)
+                            setTradeOpen(true)
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded-lg border border-danger/30 px-2.5 py-1 text-xs text-danger hover:bg-danger/10"
+                          onClick={() => void requestDeleteTx(tx.id, tx.stockName)}
+                        >
+                          删除
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1120,6 +1189,7 @@ export default function PortfolioPage() {
         <PortfolioInsights
           holdings={holdings}
           stockByKey={stockByKey}
+          summaryQuotes={summaryQuotes}
           transactions={transactions}
           summaries={summaries}
         />
@@ -1251,7 +1321,7 @@ export default function PortfolioPage() {
                   <span className="font-normal text-fg-muted">{formatDateTime(report.createdAt)}</span>
                 </summary>
                 <div className="mt-3">
-                  <MarkdownView content={report.reportMarkdown || report.sanitizedHtml} />
+                  <MarkdownView content={normalizeHealthReportMarkdown(report.reportMarkdown || report.sanitizedHtml)} />
                 </div>
               </details>
             ))}
@@ -1267,11 +1337,15 @@ export default function PortfolioPage() {
       {/* ==================== 全局抽屉与弹窗 ==================== */}
       <TradeDrawer
         open={tradeOpen}
-        onClose={() => setTradeOpen(false)}
+        onClose={() => {
+          setTradeOpen(false)
+          setEditingTx(null)
+        }}
         holdings={holdings}
         watchlistStocks={stocksQuery.data ?? []}
         cashByCurrency={cashByCurrency}
         initialHoldingId={tradeInitialHoldingId}
+        editingTransaction={editingTx}
         onSuccess={(message) => {
           invalidateAll()
           toast.success(message)
@@ -1285,12 +1359,18 @@ export default function PortfolioPage() {
             ? stockByKey.get(`${activeHolding.market}:${activeHolding.secid}`) ?? null
             : null
         }
+        quotePrice={
+          activeHolding
+            ? resolveHoldingPrice(activeHolding, summaryQuotes, stockByKey)
+            : null
+        }
         currencyMarketValue={
           activeHolding ? totalAssetsByCurrency[activeHolding.currency] : 0
         }
         transactions={transactions}
         onClose={() => setActiveHoldingId(null)}
         onOpenTrade={(holdingId) => {
+          setEditingTx(null)
           setTradeInitialHoldingId(holdingId)
           setTradeOpen(true)
         }}
@@ -1310,8 +1390,9 @@ export default function PortfolioPage() {
           </p>
           <div className="grid gap-3 md:grid-cols-2">
             <div>
-              <label className="label">人民币可用现金 (CNY)</label>
+              <label className="label" htmlFor="cash-cny">人民币可用现金 (CNY)</label>
               <input
+                id="cash-cny"
                 type="number"
                 step="0.01"
                 className="input num"
@@ -1320,8 +1401,9 @@ export default function PortfolioPage() {
               />
             </div>
             <div>
-              <label className="label">港币可用现金 (HKD)</label>
+              <label className="label" htmlFor="cash-hkd">港币可用现金 (HKD)</label>
               <input
+                id="cash-hkd"
                 type="number"
                 step="0.01"
                 className="input num"
@@ -1358,7 +1440,7 @@ export default function PortfolioPage() {
             const payload: HoldingUpsert = {
               stockName: holdingForm.stockName.trim(),
               market: holdingForm.market,
-              secid: holdingForm.secid.trim(),
+              secid: toInternalSecid(holdingForm.market, holdingForm.secid),
               quantity: Number(holdingForm.quantity || 0),
               averageCost: Number(holdingForm.averageCost || 0),
               targetWeightPct:
@@ -1371,8 +1453,9 @@ export default function PortfolioPage() {
         >
           <div className="grid gap-3 md:grid-cols-2">
             <div>
-              <label className="label">名称</label>
+              <label className="label" htmlFor="holding-name">名称</label>
               <input
+                id="holding-name"
                 className="input"
                 value={holdingForm.stockName}
                 onChange={(event) => setHoldingForm({ ...holdingForm, stockName: event.target.value })}
@@ -1380,8 +1463,9 @@ export default function PortfolioPage() {
               />
             </div>
             <div>
-              <label className="label">市场</label>
+              <label className="label" htmlFor="holding-market">市场</label>
               <select
+                id="holding-market"
                 className="input"
                 value={holdingForm.market}
                 onChange={(event) =>
@@ -1393,17 +1477,20 @@ export default function PortfolioPage() {
               </select>
             </div>
             <div>
-              <label className="label">证券标识 (secid)</label>
+              <label className="label" htmlFor="holding-code">股票代码</label>
               <input
+                id="holding-code"
                 className="input num"
+                placeholder="如 601318 / 00700"
                 value={holdingForm.secid}
                 onChange={(event) => setHoldingForm({ ...holdingForm, secid: event.target.value })}
                 required
               />
             </div>
             <div>
-              <label className="label">目标权重 %</label>
+              <label className="label" htmlFor="holding-weight">目标权重 %</label>
               <input
+                id="holding-weight"
                 className="input num"
                 value={holdingForm.targetWeightPct}
                 onChange={(event) =>
@@ -1413,16 +1500,20 @@ export default function PortfolioPage() {
               />
             </div>
             <div>
-              <label className="label">持股数量</label>
+              <label className="label" htmlFor="holding-qty">持股数量（股）</label>
               <input
+                id="holding-qty"
                 className="input num"
                 value={holdingForm.quantity}
                 onChange={(event) => setHoldingForm({ ...holdingForm, quantity: event.target.value })}
               />
             </div>
             <div>
-              <label className="label">移动平均成本</label>
+              <label className="label" htmlFor="holding-cost">
+                移动平均成本 ({holdingForm.market === 'HK_STOCK' ? 'HKD' : 'CNY'})
+              </label>
               <input
+                id="holding-cost"
                 className="input num"
                 value={holdingForm.averageCost}
                 onChange={(event) =>

@@ -8,6 +8,7 @@ import EmptyState from '../components/EmptyState'
 import { useCompanyDrawer } from '../components/CompanyDrawer'
 import ErrorState from '../components/ErrorState'
 import Modal from '../components/Modal'
+import ApplyLadderModal from '../components/ApplyLadderModal'
 import PageHeader from '../components/PageHeader'
 import StatusPill from '../components/StatusPill'
 import { useToast } from '../components/Toast'
@@ -21,8 +22,15 @@ import {
   type Scenario,
 } from '../components/ValuationResult'
 import { errorText } from '../lib/errors'
-import { EMPTY, formatDateTime, formatNumber, formatSignedPct, trendClass } from '../lib/format'
-import { displayStockCode, normalizeStockSearchQuery, toInternalSecid } from '../lib/stockCode'
+import { EMPTY, formatDateTime, formatMoneyPrice, formatNumber, formatPrice, formatSignedPct, trendClass } from '../lib/format'
+import {
+  displayStockCode,
+  normalizeStockSearchQuery,
+  scenarioNameLabel,
+  structureStatusLabel,
+  toInternalSecid,
+  uncertaintyLabel,
+} from '../lib/stockCode'
 import { taskErrorLabel } from '../lib/tasks'
 import { useDocumentVisible } from '../lib/visibility'
 
@@ -44,9 +52,9 @@ function HistoryPill({ valuation }: { valuation: Valuation }) {
 function ComparisonTable({ left, right }: { left: Valuation; right: Valuation }) {
   const leftScenarios = parseScenarios(left.scenariosJson)
   const rightScenarios = parseScenarios(right.scenariosJson)
-  const scenarioValue = (list: Scenario[], name: string) => {
+  const scenarioValue = (list: Scenario[], name: string, currency: string) => {
     const hit = list.find((item) => item.name.toLowerCase() === name)
-    return hit === undefined ? EMPTY : `${formatNumber(hit.value)}（${hit.probability}%）`
+    return hit === undefined ? EMPTY : `${formatPrice(hit.value, currency)}（${hit.probability}%）`
   }
   const weightedDelta =
     left.weightedValue !== null && right.weightedValue !== null && left.currency === right.currency
@@ -59,17 +67,17 @@ function ComparisonTable({ left, right }: { left: Valuation; right: Valuation })
   const deltaSummary =
     weightedDelta === null
       ? EMPTY
-      : `${weightedDelta > 0 ? '+' : ''}${formatNumber(weightedDelta)} ${right.currency}${
-          weightedDeltaPct !== null ? ` (${weightedDeltaPct > 0 ? '+' : ''}${weightedDeltaPct.toFixed(2)}%)` : ''
+      : `${weightedDelta > 0 ? '+' : ''}${formatMoneyPrice(weightedDelta, right.currency)}${
+          weightedDeltaPct !== null ? ` (${formatSignedPct(weightedDeltaPct)})` : ''
         }`
 
   const rows: { label: string; left: string; right: string }[] = [
-    { label: '加权现值', left: `${left.currency} ${formatNumber(left.weightedValue)}`, right: `${right.currency} ${formatNumber(right.weightedValue)}` },
-    { label: 'Bear', left: scenarioValue(leftScenarios, 'bear'), right: scenarioValue(rightScenarios, 'bear') },
-    { label: 'Base', left: scenarioValue(leftScenarios, 'base'), right: scenarioValue(rightScenarios, 'base') },
-    { label: 'Bull', left: scenarioValue(leftScenarios, 'bull'), right: scenarioValue(rightScenarios, 'bull') },
-    { label: '不确定性', left: left.uncertainty ?? EMPTY, right: right.uncertainty ?? EMPTY },
-    { label: '结构状态', left: left.structureStatus, right: right.structureStatus },
+    { label: '加权现值', left: formatMoneyPrice(left.weightedValue, left.currency), right: formatMoneyPrice(right.weightedValue, right.currency) },
+    { label: '悲观情景', left: scenarioValue(leftScenarios, 'bear', left.currency), right: scenarioValue(rightScenarios, 'bear', right.currency) },
+    { label: '中性情景', left: scenarioValue(leftScenarios, 'base', left.currency), right: scenarioValue(rightScenarios, 'base', right.currency) },
+    { label: '乐观情景', left: scenarioValue(leftScenarios, 'bull', left.currency), right: scenarioValue(rightScenarios, 'bull', right.currency) },
+    { label: '不确定性', left: uncertaintyLabel(left.uncertainty), right: uncertaintyLabel(right.uncertainty) },
+    { label: '结构状态', left: structureStatusLabel(left.structureStatus), right: structureStatusLabel(right.structureStatus) },
     { label: '数据时点', left: left.dataAsOf ?? EMPTY, right: right.dataAsOf ?? EMPTY },
     { label: '生成时间', left: formatDateTime(left.createdAt), right: formatDateTime(right.createdAt) },
     { label: '引擎版本', left: left.engineVersion ?? EMPTY, right: right.engineVersion ?? EMPTY },
@@ -98,7 +106,7 @@ function ComparisonTable({ left, right }: { left: Valuation; right: Valuation })
     const lText = l?.rationale?.trim() ?? ''
     const rText = r?.rationale?.trim() ?? ''
     return {
-      name: name[0].toUpperCase() + name.slice(1),
+      name: scenarioNameLabel(name),
       l,
       r,
       valDiff,
@@ -286,9 +294,33 @@ export default function ValuationPage() {
   })
   const batch = batchQuery.data ?? null
   const batchFinished = batch !== null && ['DONE', 'CANCELLED', 'ERROR'].includes(batch.status)
+  const [elapsedSec, setElapsedSec] = useState(0)
 
   useEffect(() => {
-    if (activeBatchId === null || !visible) {
+    if (batch === null || batchFinished) {
+      setElapsedSec(0)
+      return
+    }
+    const startMs = batch.createdAt ? new Date(batch.createdAt).getTime() : Date.now()
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [batch?.batchId, batch?.createdAt, batchFinished])
+
+  const cancelBatchMutation = useMutation({
+    mutationFn: (batchId: string) => api.batches.cancel(batchId),
+    onSuccess: () => {
+      toast.info('已提交取消请求，未完成项目将自动退回积分')
+      void queryClient.invalidateQueries({ queryKey: ['batch', activeBatchId] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['points'] })
+    },
+    onError: (err) => toast.error(errorText(err, '取消批次失败')),
+  })
+
+  useEffect(() => {
+    if (activeBatchId === null || !visible || batchFinished) {
       return
     }
     setProgress({})
@@ -311,6 +343,7 @@ export default function ValuationPage() {
           void queryClient.invalidateQueries({ queryKey: ['valuation-results'] })
           void queryClient.invalidateQueries({ queryKey: ['valuation-history'] })
           void queryClient.invalidateQueries({ queryKey: ['points'] })
+          void queryClient.invalidateQueries({ queryKey: ['tasks'] })
           void queryClient.invalidateQueries({ queryKey: ['stocks'] })
         }
       } catch {
@@ -321,7 +354,7 @@ export default function ValuationPage() {
     source.addEventListener('batch-status', onBatch as EventListener)
     source.onerror = () => source.close()
     return () => source.close()
-  }, [activeBatchId, queryClient, visible])
+  }, [activeBatchId, queryClient, visible, batchFinished])
 
   const resultsQuery = useQuery({
     queryKey: ['valuation-results', activeBatchId],
@@ -367,7 +400,9 @@ export default function ValuationPage() {
       setStreamStatus('RUNNING')
       setError(null)
       setPreselectNotice(null)
+      toast.success(`估值任务已提交（共 ${created.totalCount} 只），正在取证与推演`)
       void queryClient.invalidateQueries({ queryKey: ['points'] })
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
     },
     onError: (err) => setError(errorText(err, '发起估值失败')),
   })
@@ -764,13 +799,13 @@ export default function ValuationPage() {
                   id: 'QUICK' as ValuationMode,
                   name: '快速估值',
                   time: '~30 秒',
-                  desc: '轻量取证与三情景推演，适合批量初筛',
+                  desc: '轻量取证与三情景推演，适合批量初筛（同价更省等待时间）',
                 },
                 {
                   id: 'COMPREHENSIVE' as ValuationMode,
                   name: '全面估值',
                   time: '~90 秒',
-                  desc: '完整公告 + 财报 + 联网核验 + 深度纪要',
+                  desc: '完整公告 + 财报 + 联网核验 + 深度纪要（同价证据更扎实）',
                 },
               ]).map((modeItem) => {
                 const active = valuationMode === modeItem.id
@@ -849,9 +884,23 @@ export default function ValuationPage() {
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-bold text-fg">批次进度</h2>
             {batch !== null && (
-              <div className="flex items-center gap-2 text-xs text-fg-muted">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
                 <StatusPill status={streamStatus || batch.status} />
-                <span className="num">{batch.batchId.slice(0, 8)}</span>
+                {!batchFinished && (
+                  <span className="num text-ai">
+                    已用时 {String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:{String(elapsedSec % 60).padStart(2, '0')}
+                  </span>
+                )}
+                {!batchFinished && (
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[24px] px-2 py-0.5 text-[11px] text-danger"
+                    disabled={cancelBatchMutation.isPending}
+                    onClick={() => cancelBatchMutation.mutate(batch.batchId)}
+                  >
+                    {cancelBatchMutation.isPending ? '取消中…' : '取消批次'}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -869,15 +918,37 @@ export default function ValuationPage() {
             <div className="space-y-3">
               <div className="h-2 overflow-hidden rounded-full bg-surface">
                 <div
-                  className="h-full bg-info transition-all"
+                  className={`h-full transition-all ${
+                    batch.status === 'ERROR'
+                      ? 'bg-bad'
+                      : batch.status === 'CANCELLED'
+                        ? 'bg-fg-subtle'
+                        : batch.status === 'DONE'
+                          ? 'bg-ok'
+                          : 'bg-info animate-pulse'
+                  }`}
                   style={{
-                    width: `${batch.totalCount === 0 ? 0 : Math.round(
-                      ((batch.items.filter((item) => ['SUCCEEDED', 'PARTIAL_DEGRADED', 'FAILED', 'CANCELLED'].includes(progress[item.subTaskId] ?? item.status)).length) /
-                        batch.totalCount) * 100,
+                    width: `${batch.totalCount === 0 ? 0 : Math.max(
+                      batchFinished ? 100 : 18,
+                      Math.round(
+                        ((batch.items.filter((item) => ['SUCCEEDED', 'PARTIAL_DEGRADED', 'FAILED', 'CANCELLED'].includes(progress[item.subTaskId] ?? item.status)).length) /
+                          batch.totalCount) * 100,
+                      ),
                     )}%`,
                   }}
                 />
               </div>
+              {!batchFinished && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-fg-muted">
+                  <span className="font-medium text-ok">1. 已受理</span>
+                  <span>→</span>
+                  <span className={elapsedSec >= 4 ? 'font-medium text-ai' : ''}>2. 联网与财报取证</span>
+                  <span>→</span>
+                  <span className={elapsedSec >= 18 ? 'font-medium text-ai' : ''}>3. 三情景模型推演与复算</span>
+                  <span>→</span>
+                  <span>4. 完成</span>
+                </div>
+              )}
               <div className="text-[11px] text-slate-500">
                 扣费 {batch.pointsCharged} 积分 · 成功 {batch.successCount} · 失败 {batch.failedCount}
               </div>
@@ -920,7 +991,7 @@ export default function ValuationPage() {
                           </button>
                           <div className="font-mono text-[11px] text-fg-muted">
                             {item.market === 'A_SHARE' ? 'A股' : '港股'} · {displayStockCode(item.secid)} ·{' '}
-                            {item.singleflightRole === 'LEADER' ? '主查询' : item.singleflightRole === 'FOLLOWER' ? '复用结果' : item.singleflightRole}
+                            {item.singleflightRole === 'LEADER' ? '独立取证' : item.singleflightRole === 'FOLLOWER' ? '复用进行中结果' : '独立执行'}
                             {item.cacheHit ? ' · 缓存命中' : ''}
                           </div>
                         </div>
@@ -1110,120 +1181,24 @@ export default function ValuationPage() {
         )}
       </Modal>
 
-      <Modal
+      <ApplyLadderModal
         open={applyPreview !== null}
-        title={applyPreview ? `应用参考分档预览 · ${applyPreview.stock.name}` : '应用参考分档预览'}
-        onClose={() => {
-          if (!applyMutation.isPending) {
-            setApplyPreview(null)
-          }
-        }}
-        width="max-w-2xl"
-      >
-        {applyPreview !== null && (() => {
-          const { valuation, stock } = applyPreview
-          const buyKeys = ['buyPrice1', 'buyPrice2', 'buyPrice3', 'buyPrice4', 'buyPrice5'] as const
-          const sellKeys = ['sellPrice1', 'sellPrice2', 'sellPrice3', 'sellPrice4', 'sellPrice5'] as const
-          const previewRows = [
-            ...buyKeys.map((key, idx) => {
-              const enabled = idx < stock.buyLevelsCount
-              const currentVal = stock[key]
-              const nextVal = valuation.referenceBuy[idx] ?? null
-              const changed = enabled && nextVal !== null && currentVal !== nextVal
-              return { label: `买 ${idx + 1} (B${idx + 1})`, side: 'buy' as const, enabled, currentVal, nextVal, changed }
-            }),
-            ...sellKeys.map((key, idx) => {
-              const enabled = idx < stock.sellLevelsCount
-              const currentVal = stock[key]
-              const nextVal = valuation.referenceSell[idx] ?? null
-              const changed = enabled && nextVal !== null && currentVal !== nextVal
-              return { label: `卖 ${idx + 1} (S${idx + 1})`, side: 'sell' as const, enabled, currentVal, nextVal, changed }
-            }),
-          ]
-          return (
-            <div className="space-y-4 text-xs">
-              <div className="rounded-xl border border-line bg-surface p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-fg">
-                    {stock.name} · {stock.market === 'A_SHARE' ? 'A 股' : '港股'} {displayStockCode(stock.secid)}
-                  </span>
-                  <span className="num text-fg-muted">
-                    估值 #{valuation.id} · 加权现值 {valuation.currency}{' '}
-                    {valuation.weightedValue === null ? EMPTY : formatNumber(valuation.weightedValue)}
-                  </span>
-                </div>
-                <div className="mt-1 text-[11px] text-fg-muted">
-                  当前启用：买 {stock.buyLevelsCount} 档 / 卖 {stock.sellLevelsCount} 档（未启用末端档位保持休眠，历史价不擦除）
-                </div>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-line">
-                <table className="w-full text-center text-xs">
-                  <thead className="border-b border-line bg-surface text-[11px] text-fg-muted">
-                    <tr>
-                      <th className="px-3 py-2 text-left">档位</th>
-                      <th className="px-3 py-2">状态</th>
-                      <th className="px-3 py-2">当前自选档位 ({stock.currency})</th>
-                      <th className="px-3 py-2">→</th>
-                      <th className="px-3 py-2">本次参考档位 ({valuation.currency})</th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-fg">
-                    {previewRows.map((row) => (
-                      <tr
-                        key={row.label}
-                        className={`border-t border-line/60 ${
-                          row.changed ? 'bg-ai-bg/45' : !row.enabled ? 'bg-surface/40 text-fg-muted' : ''
-                        }`}
-                      >
-                        <td className={`px-3 py-2 text-left font-medium ${row.side === 'buy' ? 'text-down' : 'text-up'}`}>
-                          {row.label}
-                        </td>
-                        <td className="px-3 py-2">
-                          <span className={`pill ${row.enabled ? 'bg-info/15 text-info' : 'bg-surface text-fg-muted'}`}>
-                            {row.enabled ? '启用' : '休眠'}
-                          </span>
-                        </td>
-                        <td className="num px-3 py-2">{row.currentVal === null ? EMPTY : formatNumber(row.currentVal)}</td>
-                        <td className="px-2 py-2 text-fg-muted">→</td>
-                        <td className={`num px-3 py-2 ${row.changed ? 'font-bold text-ai' : ''}`}>
-                          {row.nextVal === null ? EMPTY : formatNumber(row.nextVal)}
-                          {row.changed && <span className="ml-1.5 text-[10px] font-semibold text-warning">将更新</span>}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <ul className="space-y-1 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-[11px] leading-relaxed text-fg">
-                <li>· 仅覆盖当前启用的买 / 卖档位价格；未启用的休眠档位保留原历史价不擦除。</li>
-                <li>· 将写入一条配置历史（stock_price_history），可随时在自选「历史」中还原到应用前版本。</li>
-                <li>· 只影响该标的，不重新发起估值、不消耗积分。</li>
-              </ul>
-
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  className="btn-ghost text-xs"
-                  disabled={applyMutation.isPending}
-                  onClick={() => setApplyPreview(null)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="btn-danger text-xs"
-                  disabled={applyMutation.isPending}
-                  onClick={() => applyMutation.mutate({ valuationId: valuation.id, stockId: stock.id })}
-                >
-                  {applyMutation.isPending ? '应用中…' : '确认应用到自选'}
-                </button>
-              </div>
-            </div>
-          )
-        })()}
-      </Modal>
+        target={
+          applyPreview
+            ? {
+                valuationId: applyPreview.valuation.id,
+                currency: applyPreview.valuation.currency,
+                weightedValue: applyPreview.valuation.weightedValue,
+                referenceBuy: applyPreview.valuation.referenceBuy,
+                referenceSell: applyPreview.valuation.referenceSell,
+              }
+            : null
+        }
+        stock={applyPreview?.stock ?? null}
+        pending={applyMutation.isPending}
+        onClose={() => setApplyPreview(null)}
+        onConfirm={(valuationId, stockId) => applyMutation.mutate({ valuationId, stockId })}
+      />
     </div>
   )
 }

@@ -2,21 +2,29 @@ package com.stockbuddy.core.platform.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.stockbuddy.core.controller.dto.BatchView;
+import com.stockbuddy.core.controller.dto.TaskItemView;
 import com.stockbuddy.core.domain.entity.AiBatch;
 import com.stockbuddy.core.domain.entity.AiJob;
+import com.stockbuddy.core.domain.entity.AiTaskItem;
 import com.stockbuddy.core.domain.mapper.AiBatchMapper;
 import com.stockbuddy.core.domain.mapper.AiJobMapper;
+import com.stockbuddy.core.domain.mapper.AiTaskItemMapper;
 import com.stockbuddy.core.platform.domain.JobView;
 import com.stockbuddy.core.platform.domain.TaskCenterView;
 import com.stockbuddy.core.platform.domain.TaskDetailView;
 import com.stockbuddy.core.platform.domain.TaskPageView;
+import com.stockbuddy.core.service.PointLedgerService;
 import com.stockbuddy.core.service.ValuationService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -46,13 +54,27 @@ public class TaskCenterService {
     private final JobOrchestrationService jobService;
     private final AiBatchMapper batchMapper;
     private final AiJobMapper jobMapper;
+    @Nullable
+    private final AiTaskItemMapper taskItemMapper;
+    @Nullable
+    private final PointLedgerService pointLedgerService;
 
     public TaskCenterService(ValuationService valuationService, JobOrchestrationService jobService,
                              AiBatchMapper batchMapper, AiJobMapper jobMapper) {
+        this(valuationService, jobService, batchMapper, jobMapper, null, null);
+    }
+
+    @Autowired
+    public TaskCenterService(ValuationService valuationService, JobOrchestrationService jobService,
+                             AiBatchMapper batchMapper, AiJobMapper jobMapper,
+                             @Nullable AiTaskItemMapper taskItemMapper,
+                             @Nullable PointLedgerService pointLedgerService) {
         this.valuationService = valuationService;
         this.jobService = jobService;
         this.batchMapper = batchMapper;
         this.jobMapper = jobMapper;
+        this.taskItemMapper = taskItemMapper;
+        this.pointLedgerService = pointLedgerService;
     }
 
     public List<TaskCenterView> list(Long userId, int limit) {
@@ -93,10 +115,11 @@ public class TaskCenterService {
         if (batchMatches) {
             LambdaQueryWrapper<AiBatch> query = batchQuery(userId, normalizedType, normalizedStatus);
             total += batchMapper.selectCount(query);
-            batchMapper.selectList(batchQuery(userId, normalizedType, normalizedStatus)
-                            .orderByDesc(AiBatch::getCreatedAt).orderByDesc(AiBatch::getBatchId)
-                            .last("LIMIT " + scan))
-                    .forEach(batch -> tasks.add(toTask(batch)));
+            List<AiBatch> batches = batchMapper.selectList(batchQuery(userId, normalizedType, normalizedStatus)
+                    .orderByDesc(AiBatch::getCreatedAt).orderByDesc(AiBatch::getBatchId)
+                    .last("LIMIT " + scan));
+            Map<String, List<AiTaskItem>> itemsByBatch = loadItemsByBatch(userId, batches);
+            batches.forEach(batch -> tasks.add(toTask(batch, itemsByBatch.getOrDefault(batch.getBatchId(), List.of()))));
         }
         if (jobMatches) {
             LambdaQueryWrapper<AiJob> query = jobQuery(userId, normalizedType, normalizedStatus);
@@ -104,7 +127,7 @@ public class TaskCenterService {
             jobMapper.selectList(jobQuery(userId, normalizedType, normalizedStatus)
                             .orderByDesc(AiJob::getCreatedAt).orderByDesc(AiJob::getJobId)
                             .last("LIMIT " + scan))
-                    .forEach(job -> tasks.add(toTask(job)));
+                    .forEach(job -> tasks.add(toTask(userId, job)));
         }
         tasks.sort(Comparator.comparing(TaskCenterView::createdAt,
                         Comparator.nullsLast(Comparator.reverseOrder()))
@@ -154,16 +177,49 @@ public class TaskCenterService {
     }
 
     private TaskCenterView toTask(BatchView batch) {
-        int done = batch.successCount() + batch.failedCount();
-        return new TaskCenterView(batch.batchId(), "BATCH", batch.batchType(), batch.status(),
-                done, batch.totalCount(), batch.status(), batch.pointsCharged(),
-                batch.createdAt(), batch.finishedAt());
+        int success = batch.successCount();
+        int failed = batch.failedCount();
+        int done = success + failed;
+        String displayStatus = deriveBatchDisplayStatus(batch.status(), success, failed);
+        List<TaskItemView> items = batch.items() == null ? List.of() : batch.items();
+        String firstName = items.isEmpty() ? null : items.get(0).stockName();
+        String firstCode = items.isEmpty() ? null : shortCode(items.get(0).secid());
+        String typeLabel = "VALUATION".equalsIgnoreCase(batch.batchType()) ? "AI 估值" : "深度研报";
+        String targetSummary = buildTargetSummary(firstName, firstCode, items.size());
+        String title = targetSummary == null ? typeLabel : targetSummary + " · " + typeLabel;
+        boolean byok = "BYOK".equalsIgnoreCase(batch.aiSource());
+        int refundedPoints = byok ? 0 : items.stream()
+                .filter(TaskItemView::refunded)
+                .mapToInt(item -> Math.max(0, item.unitPoints()))
+                .sum();
+        int netPoints = byok ? 0 : Math.max(0, batch.pointsCharged() - refundedPoints);
+        String resultType = null;
+        String resultId = null;
+        for (TaskItemView item : items) {
+            if (item.resultId() != null) {
+                resultId = String.valueOf(item.resultId());
+                resultType = "VALUATION".equalsIgnoreCase(batch.batchType()) ? "VALUATION" : "RESEARCH_REPORT";
+                break;
+            }
+        }
+        return new TaskCenterView(batch.batchId(), "BATCH", batch.batchType(), displayStatus,
+                done, batch.totalCount(), batchProgressText(displayStatus, success, failed),
+                batch.pointsCharged(), batch.createdAt(), batch.finishedAt(),
+                title, targetSummary, success, failed, refundedPoints, netPoints,
+                batch.aiSource(), resultType, resultId, null);
     }
 
     private TaskCenterView toTask(JobView job) {
+        String title = jobTypeLabel(job.jobType());
+        boolean byok = "BYOK".equalsIgnoreCase(job.aiSource());
+        int refundedPoints = (!byok && job.refunded()) ? 1 : 0;
+        int netPoints = byok ? 0 : job.pointsCharged();
         return new TaskCenterView(job.jobId(), "JOB", job.jobType(), job.status(),
                 job.progressCurrent(), job.progressTotal(), job.progressText(),
-                job.pointsCharged(), job.createdAt(), job.finishedAt());
+                job.pointsCharged(), job.createdAt(), job.finishedAt(),
+                title, title, "DONE".equalsIgnoreCase(job.status()) ? 1 : 0,
+                "ERROR".equalsIgnoreCase(job.status()) ? 1 : 0,
+                refundedPoints, netPoints, job.aiSource(), job.resultType(), job.resultId(), null);
     }
 
     private LambdaQueryWrapper<AiBatch> batchQuery(Long userId, String type, String status) {
@@ -209,20 +265,122 @@ public class TaskCenterService {
         return value == null || value.isBlank() ? null : value.trim().toUpperCase(Locale.ROOT);
     }
 
-    private TaskCenterView toTask(AiBatch batch) {
-        int done = (batch.getSuccessCount() == null ? 0 : batch.getSuccessCount())
-                + (batch.getFailedCount() == null ? 0 : batch.getFailedCount());
-        return new TaskCenterView(batch.getBatchId(), "BATCH", batch.getBatchType(), batch.getStatus(),
-                done, batch.getTotalCount() == null ? 0 : batch.getTotalCount(), batch.getStatus(),
-                batch.getPointsCharged() == null ? 0 : batch.getPointsCharged(),
-                batch.getCreatedAt(), batch.getFinishedAt());
+    private Map<String, List<AiTaskItem>> loadItemsByBatch(Long userId, List<AiBatch> batches) {
+        if (taskItemMapper == null || batches == null || batches.isEmpty()) {
+            return Map.of();
+        }
+        List<String> batchIds = batches.stream().map(AiBatch::getBatchId).toList();
+        List<AiTaskItem> rows = taskItemMapper.selectList(new LambdaQueryWrapper<AiTaskItem>()
+                .eq(AiTaskItem::getUserId, userId)
+                .in(AiTaskItem::getBatchId, batchIds)
+                .orderByAsc(AiTaskItem::getId));
+        Map<String, List<AiTaskItem>> map = new HashMap<>();
+        for (AiTaskItem row : rows) {
+            map.computeIfAbsent(row.getBatchId(), k -> new ArrayList<>()).add(row);
+        }
+        return map;
     }
 
-    private TaskCenterView toTask(AiJob job) {
+    private TaskCenterView toTask(AiBatch batch, List<AiTaskItem> items) {
+        int success = batch.getSuccessCount() == null ? 0 : batch.getSuccessCount();
+        int failed = batch.getFailedCount() == null ? 0 : batch.getFailedCount();
+        int done = success + failed;
+        int charged = batch.getPointsCharged() == null ? 0 : batch.getPointsCharged();
+        String displayStatus = deriveBatchDisplayStatus(batch.getStatus(), success, failed);
+        String firstName = items.isEmpty() ? null : items.get(0).getStockName();
+        String firstCode = items.isEmpty() ? null : shortCode(items.get(0).getSecid());
+        String typeLabel = "VALUATION".equalsIgnoreCase(batch.getBatchType()) ? "AI 估值" : "深度研报";
+        String targetSummary = buildTargetSummary(firstName, firstCode, items.size());
+        String title = targetSummary == null ? typeLabel : targetSummary + " · " + typeLabel;
+        boolean byok = "BYOK".equalsIgnoreCase(batch.getAiSource());
+        int refundedPoints = byok ? 0 : items.stream()
+                .filter(item -> Boolean.TRUE.equals(item.getRefunded()))
+                .mapToInt(item -> item.getUnitPoints() == null ? 0 : Math.max(0, item.getUnitPoints()))
+                .sum();
+        int netPoints = byok ? 0 : Math.max(0, charged - refundedPoints);
+        String resultType = null;
+        String resultId = null;
+        for (AiTaskItem item : items) {
+            if (item.getResultId() != null) {
+                resultId = String.valueOf(item.getResultId());
+                resultType = "VALUATION".equalsIgnoreCase(batch.getBatchType()) ? "VALUATION" : "RESEARCH_REPORT";
+                break;
+            }
+        }
+        return new TaskCenterView(batch.getBatchId(), "BATCH", batch.getBatchType(), displayStatus,
+                done, batch.getTotalCount() == null ? 0 : batch.getTotalCount(),
+                batchProgressText(displayStatus, success, failed),
+                charged, batch.getCreatedAt(), batch.getFinishedAt(),
+                title, targetSummary, success, failed, refundedPoints, netPoints,
+                batch.getAiSource(), resultType, resultId, null);
+    }
+
+    private TaskCenterView toTask(Long userId, AiJob job) {
+        String title = jobTypeLabel(job.getJobType());
+        boolean byok = "BYOK".equalsIgnoreCase(job.getAiSource());
+        boolean refunded = !byok && pointLedgerService != null
+                && pointLedgerService.isJobRefunded(userId, job.getJobId());
+        int charged = job.getPointsCharged() == null ? 0 : job.getPointsCharged();
         return new TaskCenterView(job.getJobId(), "JOB", job.getJobType(), job.getStatus(),
                 job.getProgressCurrent() == null ? 0 : job.getProgressCurrent(),
                 job.getProgressTotal() == null ? 0 : job.getProgressTotal(),
-                job.getProgressText(), job.getPointsCharged() == null ? 0 : job.getPointsCharged(),
-                job.getCreatedAt(), job.getFinishedAt());
+                job.getProgressText(), charged, job.getCreatedAt(), job.getFinishedAt(),
+                title, title, "DONE".equalsIgnoreCase(job.getStatus()) ? 1 : 0,
+                "ERROR".equalsIgnoreCase(job.getStatus()) ? 1 : 0,
+                refunded ? 1 : 0, byok ? 0 : charged, job.getAiSource(),
+                job.getResultType(), job.getResultId(), null);
+    }
+
+    private static String deriveBatchDisplayStatus(String rawStatus, int success, int failed) {
+        if ("DONE".equalsIgnoreCase(rawStatus) && success == 0 && failed > 0) {
+            return "ERROR";
+        }
+        return rawStatus;
+    }
+
+    private static String batchProgressText(String status, int success, int failed) {
+        if ("CANCELLED".equalsIgnoreCase(status)) {
+            return "已取消";
+        }
+        if ("ERROR".equalsIgnoreCase(status)) {
+            return failed > 0 ? "失败 " + failed + " 项" : "失败";
+        }
+        if ("DONE".equalsIgnoreCase(status) && failed > 0) {
+            return "成功 " + success + " / 失败 " + failed;
+        }
+        if ("DONE".equalsIgnoreCase(status)) {
+            return "已完成";
+        }
+        return "处理中";
+    }
+
+    private static String buildTargetSummary(String firstName, String firstCode, int count) {
+        if (firstName == null || firstName.isBlank()) {
+            return null;
+        }
+        String label = (firstCode == null || firstCode.isBlank()) ? firstName : firstName + " (" + firstCode + ")";
+        return count <= 1 ? label : label + " 等 " + count + " 只";
+    }
+
+    private static String shortCode(String secid) {
+        if (secid == null || secid.isBlank()) {
+            return null;
+        }
+        int dot = secid.indexOf('.');
+        return dot >= 0 && dot + 1 < secid.length() ? secid.substring(dot + 1) : secid;
+    }
+
+    private static String jobTypeLabel(String jobType) {
+        if (jobType == null) {
+            return "专项任务";
+        }
+        return switch (jobType.toUpperCase(Locale.ROOT)) {
+            case "HOLDING_HEALTH" -> "持仓体检";
+            case "OVERVIEW_DIGEST" -> "资讯解读";
+            case "DISCOVERY_SCOPE" -> "主题范围梳理";
+            case "DISCOVERY_RUN" -> "主题选股";
+            case "RESEARCH_RUN" -> "深度研报";
+            default -> "专项任务";
+        };
     }
 }

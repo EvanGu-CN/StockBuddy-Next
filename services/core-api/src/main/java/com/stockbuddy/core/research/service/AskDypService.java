@@ -151,9 +151,13 @@ public class AskDypService {
                 new LambdaQueryWrapper<ResearchMessage>()
                         .eq(ResearchMessage::getConversationId, conversationId)
                         .orderByAsc(ResearchMessage::getId));
-        for (ResearchMessage message : previous) {
-            if ("USER".equals(message.getRole()) || "ASSISTANT".equals(message.getRole())) {
-                history.add(Map.of("role", message.getRole(), "content", message.getContentMd()));
+        for (int i = 0; i + 1 < previous.size(); i++) {
+            ResearchMessage user = previous.get(i);
+            ResearchMessage reply = previous.get(i + 1);
+            if ("USER".equals(user.getRole()) && "ASSISTANT".equals(reply.getRole())) {
+                history.add(Map.of("role", "USER", "content", user.getContentMd()));
+                history.add(Map.of("role", "ASSISTANT", "content", reply.getContentMd()));
+                i++;
             }
         }
         if (history.size() > MAX_HISTORY) {
@@ -169,9 +173,12 @@ public class AskDypService {
 
         String roundId = UUID.randomUUID().toString();
         boolean byok = "BYOK".equalsIgnoreCase(aiSource);
+        String convLabel = (conversation.getTitle() == null || conversation.getTitle().isBlank())
+                ? "会话 #" + conversationId
+                : conversation.getTitle() + " · 会话 #" + conversationId;
         int charged = pointLedgerService.charge(userId, unitPoints, roundId,
                 "ASK_DYP_CHARGE:" + roundId, byok, "JOB_CHARGE",
-                "问段永平扣费 " + unitPoints + " 积分");
+                "问段永平扣费 " + unitPoints + " 积分（" + convLabel + "）");
 
         conversation.setUpdatedAt(LocalDateTime.now());
         conversationMapper.updateById(conversation);
@@ -285,14 +292,40 @@ public class AskDypService {
     private void failRound(Round round, EventSink sink, String code, String message) {
         boolean refunded = false;
         if (round.charged() > 0) {
+            String reason = "PRICE_TIER_BLOCKED".equals(code)
+                    ? "问段永平本轮回复未保存，退回 " + round.charged() + " 积分（会话 #" + round.conversationId() + "）"
+                    : "问段永平生成失败，退回 " + round.charged() + " 积分（会话 #" + round.conversationId() + "）";
             refunded = pointLedgerService.refundJobIdempotently(round.userId(), round.roundId(),
-                    round.charged(), "ASK_DYP_REFUND:" + round.roundId());
+                    round.charged(), "ASK_DYP_REFUND:" + round.roundId(), reason);
+        }
+        if ("PRICE_TIER_BLOCKED".equals(code)) {
+            persistBlockedNoticeIdempotently(round);
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("code", code);
         payload.put("message", message);
         payload.put("refunded", refunded);
         sink.send("error", toJson(payload));
+    }
+
+    private void persistBlockedNoticeIdempotently(Round round) {
+        Long existing = messageMapper.selectCount(new LambdaQueryWrapper<ResearchMessage>()
+                .eq(ResearchMessage::getConversationId, round.conversationId())
+                .eq(ResearchMessage::getRole, "SYSTEM")
+                .gt(ResearchMessage::getId, round.userMessageId()));
+        if (existing != null && existing > 0) {
+            return;
+        }
+        String notice = round.charged() > 0
+                ? "本轮回复因涉及具体价格建议表述未保存，已自动退回 " + round.charged() + " 积分。"
+                : "本轮回复因涉及具体价格建议表述未保存。";
+        ResearchMessage systemMessage = new ResearchMessage();
+        systemMessage.setConversationId(round.conversationId());
+        systemMessage.setRole("SYSTEM");
+        systemMessage.setContentMd(notice);
+        systemMessage.setSanitizedHtml(sanitizer.sanitize(notice));
+        systemMessage.setCreatedAt(LocalDateTime.now());
+        messageMapper.insert(systemMessage);
     }
 
     private ResearchConversation loadOwned(Long userId, Long conversationId) {

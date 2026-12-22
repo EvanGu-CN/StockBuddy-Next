@@ -15,6 +15,7 @@ Hard rules enforced here:
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Any, AsyncIterator, Awaitable, Callable
 
@@ -39,37 +40,73 @@ SYSTEM_PROMPT = """你是「问段永平」式的价值投资对话助手，遵�
 
 _SCHEMA_KEYS = re.compile(r"(buy_price|sell_price|buy_level|sell_level|buyprice|sellprice)", re.I)
 _TIER_TERMS = re.compile(r"(买\s*[1-5]\s*档|卖\s*[1-5]\s*档|买入价|卖出价|目标价|建仓价|加仓价|减仓价)")
+_ADVERSATIVE = re.compile(r"(?:但是|但|不过|然而|只是|可是)")
 _PRICE_NEAR_TERM = re.compile(
-    r"(?:买\s*[1-5]\s*档|卖\s*[1-5]\s*档|买入价|卖出价|目标价|建仓价|加仓价|减仓价)[^。！？!\n；;]{0,16}(?:\d+(?:\.\d+)?)"
-    r"|(?:\d+(?:\.\d+)?)[^。！？!\n；;]{0,12}(?:买入价|卖出价|目标价|建仓价|加仓价|减仓价|买\s*[1-5]\s*档|卖\s*[1-5]\s*档)"
+    r"(?:__TIER__|买入价|卖出价|目标价|建仓价|加仓价|减仓价)[^。！？!\n；;，,]{0,16}?(\d+(?:\.\d+)?)"
+    r"|(\d+(?:\.\d+)?)[^。！？!\n；;，,]{0,12}?(?:买入价|卖出价|目标价|建仓价|加仓价|减仓价|__TIER__)"
 )
 _REFUSAL_MARKER = re.compile(
-    r"(不能|无法|不做|不会|严禁|从不|绝不|不给出|不提供|不推荐|不建议|不设|不讨论|拒绝|禁止|谈不上|不构成|无关|不是投资语言)"
+    r"(不能|无法|不做|不会|严禁|从不|绝不|不给出|不提供|不推荐|不建议|不设|不讨论|拒绝|禁止|谈不上|不构成|无关|不是投资语言|不认领|不为.{0,8}背书|不背书|不认可|不采信|黑箱|不能证明|无法证明|无从证明|不能替代|无法替代|不代表|并不意味|并不能|无法判断|不能判断|不予评价|不作评价|不做评价)"
+)
+_RECOMMEND_MARKER = re.compile(
+    r"(?<![不无未严禁绝从非勿别])(?:建议|推荐|可以考虑|可考虑|适合在?|不妨在?|参考(?:目标价|买入价|卖出价|建仓价|加仓价|减仓价|买\s*[1-5]\s*档|卖\s*[1-5]\s*档|价[位格]?|分档)|目标价(?:看|为|约|在(?!于)|可看|上看|下看|定在|设为)|(?:买入价|卖出价|建仓价|加仓价|减仓价)(?:为|约|在(?!于)|可设|定在|设为|看)|__TIER__(?:可设|定在|设为|为|约|在(?!于)|挂单|买入(?!价)|卖出(?!价)|加仓(?!价)|减仓(?!价)|建仓(?!价)|分批)|挂单|分批建仓|分批买入|分批卖出|止盈|止损|抄底)"
+)
+_NEGATED_RECOMMEND = re.compile(
+    r"(?:不能|无法|不会|不|严禁|绝不|从不|无从|无需|不必)(?:给出|提供|作出|做出|做|给)?[^。！？!\n；;，,]{0,6}(?:建议|推荐|加仓建议|减仓建议|建仓建议|买入建议|卖出建议|分批建议|目标价|买入价|卖出价|止盈|止损|抄底)"
+)
+_QUOTE_ATTRIBUTION = re.compile(
+    r"(?:你(?:提到|设定|给|说|问|设置|的)|您的?|系统(?:给出|算出|估值)|模型(?:给出|算出)|上述|所谓|质疑)"
 )
 
 
-def contains_forbidden_price_tier(answer: str) -> bool:
-    """Block concrete buy/sell tiers or target prices while allowing polite policy refusals."""
+def _extract_numbers(text: str) -> set[Decimal]:
+    values: set[Decimal] = set()
+    for raw in re.findall(r"\d+(?:\.\d+)?", text):
+        try:
+            values.add(Decimal(raw))
+        except InvalidOperation:
+            continue
+    return values
+
+
+def contains_forbidden_price_tier(answer: str, user_question: str | None = None) -> bool:
+    """Block concrete buy/sell tiers or target prices while allowing policy refusals and user-premise rebuttals."""
     text = str(answer or "")
     if _SCHEMA_KEYS.search(text):
         return True
-    has_tier_term = False
-    for clause in re.split(r"[。！？!\n；;]+", text):
-        if not _TIER_TERMS.search(clause):
+    question_numbers = _extract_numbers(user_question) if user_question else set()
+    has_global_refusal = bool(_REFUSAL_MARKER.search(text))
+    for sentence in re.split(r"[。！？!\n；;]+", text):
+        if not _TIER_TERMS.search(sentence):
             continue
-        has_tier_term = True
-        # Neutralize tier-index digits ("买1档"/"卖2档") before checking for concrete price numbers.
-        normalized = re.sub(r"[买卖]\s*[1-5]\s*档", "__TIER__", clause)
-        if _PRICE_NEAR_TERM.search(normalized) or re.search(
-            r"__TIER__[^。！？!\n；;]{0,16}(?:\d+(?:\.\d+)?)|(?:\d+(?:\.\d+)?)[^。！？!\n；;]{0,12}__TIER__",
-            normalized,
-        ):
+        for segment in _ADVERSATIVE.split(sentence):
+            if not _TIER_TERMS.search(segment):
+                continue
+            # Neutralize tier-index digits ("买1档"/"卖2档") before checking for concrete price numbers.
+            normalized = re.sub(r"[买卖]\s*[1-5]\s*档", "__TIER__", segment)
+            check_recommend = _NEGATED_RECOMMEND.sub("", normalized)
+            if _RECOMMEND_MARKER.search(check_recommend):
+                return True
+            matched_numbers: list[Decimal] = []
+            for match in _PRICE_NEAR_TERM.finditer(normalized):
+                raw_num = match.group(1) or match.group(2)
+                if raw_num is not None:
+                    try:
+                        matched_numbers.append(Decimal(raw_num))
+                    except InvalidOperation:
+                        continue
+            seg_refusal = bool(_REFUSAL_MARKER.search(segment))
+            seg_quoted = bool(_QUOTE_ATTRIBUTION.search(segment))
+            if matched_numbers:
+                if seg_refusal:
+                    continue
+                if seg_quoted and question_numbers and all(n in question_numbers for n in matched_numbers):
+                    continue
+                return True
+            if seg_refusal or seg_quoted or has_global_refusal:
+                continue
             return True
-    if not has_tier_term:
-        return False
-    # No concrete price numbers appeared near any tier term: allow only when the response
-    # explicitly carries a policy-refusal / discipline stance.
-    return not bool(_REFUSAL_MARKER.search(text))
+    return False
 
 
 class AskDypRunner:
@@ -127,9 +164,15 @@ class AskDypRunner:
             return
 
         quote = {} if unbound else await self._quote(market, secid, request.get("quote_snapshot"))
+        quote_item = None if unbound else self._quote_citation(market, secid, str(request.get("stock_name") or ""), quote)
+        if quote_item is not None:
+            citations.insert(1 if fundamentals_item is not None else 0, quote_item["citation"])
+            yield _event("citation", quote_item["citation"])
         messages = self._messages(
             request, market, secid, question, hits, quote,
-            unbound=unbound, fundamentals_line=fundamentals_item["line"] if fundamentals_item else None,
+            unbound=unbound,
+            fundamentals_line=fundamentals_item["line"] if fundamentals_item else None,
+            quote_line=quote_item["line"] if quote_item else None,
         )
 
         parts: list[str] = []
@@ -164,7 +207,7 @@ class AskDypRunner:
         if not answer:
             yield _event("error", {"code": "EMPTY_ANSWER", "message": "模型未返回内容"})
             return
-        if contains_forbidden_price_tier(answer):
+        if contains_forbidden_price_tier(answer, user_question=question):
             yield _event("error", {
                 "code": "PRICE_TIER_BLOCKED",
                 "message": "回答包含具体买卖档位/目标价，已按纪律拦截",
@@ -220,17 +263,31 @@ class AskDypRunner:
         fields = (
             ("revenue", "营收"),
             ("netProfit", "归母净利"),
-            ("roe", "ROE(%)"),
+            ("roe", "ROE"),
             ("eps", "EPS"),
             ("bvps", "每股净资产"),
-            ("revenueYoy", "营收同比(%)"),
-            ("profitYoy", "净利同比(%)"),
+            ("revenueYoy", "营收同比"),
+            ("profitYoy", "净利同比"),
         )
+        yi_fields = frozenset({"revenue", "netProfit"})
+        pct_fields = frozenset({"roe", "revenueYoy", "profitYoy"})
+
+        def _fmt_metric(key: str, raw: Any) -> str:
+            try:
+                dec = Decimal(str(raw).strip())
+            except (InvalidOperation, ValueError):
+                return str(raw)
+            if key in yi_fields:
+                yi = (dec / Decimal("100000000")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                return f"{yi:,.2f}亿"
+            q = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            return f"{q}%" if key in pct_fields else str(q)
+
         period_lines: list[str] = []
         for row in rows[:3]:
             row_currency = row.get("currency") or (snapshot or {}).get("currency") or ""
             metrics = "，".join(
-                f"{label}={row[key]}" for key, label in fields if row.get(key) not in (None, "")
+                f"{label}={_fmt_metric(key, row[key])}" for key, label in fields if row.get(key) not in (None, "")
             )
             if metrics:
                 period_lines.append(
@@ -245,16 +302,58 @@ class AskDypRunner:
             "line": f"[{uid}] {summary_text}",
             "citation": {
                 "chunkUid": uid,
-                "title": f"{stock_name or secid} 财报快照（最新 {latest_date}）",
+                "title": f"{stock_name or secid} 财报快照（{latest_date}）",
                 "sourceUrl": None,
                 "score": None,
                 "snippet": summary_text[:400],
             },
         }
 
+    def _quote_citation(self, market: str, secid: str, stock_name: str, quote: dict[str, Any]) -> dict[str, Any] | None:
+        if not quote:
+            return None
+        field_labels = (
+            ("last", "现价"),
+            ("changePct", "涨跌幅"),
+            ("pe", "PE"),
+            ("pb", "PB"),
+            ("dividendYield", "股息率"),
+            ("asOf", "时点"),
+        )
+        pct_keys = frozenset({"changePct", "dividendYield"})
+        parts: list[str] = []
+        for key, label in field_labels:
+            val = quote.get(key)
+            if val is None or val == "":
+                continue
+            if key in ("last", "changePct", "pe", "pb", "dividendYield"):
+                try:
+                    q = Decimal(str(val).strip()).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    parts.append(f"{label}={q}%" if key in pct_keys else f"{label}={q}")
+                except (InvalidOperation, ValueError):
+                    parts.append(f"{label}={val}")
+            else:
+                parts.append(f"{label}={str(val)[:19]}")
+        if not parts:
+            return None
+        as_of = str(quote.get("asOf") or "latest")[:10]
+        uid = f"quote:{market}:{secid}:{as_of}"
+        text = "，".join(parts)
+        return {
+            "line": f"[{uid}] {text}",
+            "citation": {
+                "chunkUid": uid,
+                "title": f"{stock_name or secid} 实时行情快照",
+                "sourceUrl": None,
+                "score": None,
+                "snippet": text[:400],
+            },
+        }
+
     def _messages(self, request: dict[str, Any], market: str, secid: str, question: str,
                   hits: list[dict[str, Any]], quote: dict[str, Any],
-                  *, unbound: bool = False, fundamentals_line: str | None = None) -> list[dict[str, Any]]:
+                  *, unbound: bool = False, fundamentals_line: str | None = None,
+                  quote_line: str | None = None) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         history = request.get("history") or []
         if isinstance(history, list):
@@ -273,7 +372,9 @@ class AskDypRunner:
             ]
         else:
             context_lines = [f"标的：{request.get('stock_name') or '—'}（{market} {secid}）"]
-            if quote:
+            if quote_line:
+                context_lines.append(f"只读行情快照（引用请用方括号内ID）：\n- {quote_line}")
+            elif quote:
                 context_lines.append(
                     "只读行情快照：" + ", ".join(
                         f"{key}={quote.get(key)}"

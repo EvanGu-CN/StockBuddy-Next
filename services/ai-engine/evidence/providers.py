@@ -124,7 +124,7 @@ class RagEvidenceProvider(EvidenceProvider):
                 chunk_uid=_text(hit.get("chunk_uid") or hit.get("chunkUid")) or stable_uid("rag", market, secid, content[:48]),
                 source_type="RAG",
                 trust_level=trust,
-                title=_text(hit.get("title") or "RAG 片段"),
+                title=_text(hit.get("document_title") or hit.get("title") or hit.get("file_name") or "内部资料"),
                 content=content,
                 market=market,
                 secid=secid,
@@ -166,7 +166,7 @@ class FundamentalEvidenceProvider(EvidenceProvider):
     )
     _YUAN_FIELDS = frozenset({"revenue", "netProfit", "deductNetProfit", "nbvLife", "earnedPremium"})
 
-    def __init__(self, provider: Any, limit: int = 4) -> None:
+    def __init__(self, provider: Any, limit: int = 8) -> None:
         self._provider = provider
         self._limit = max(1, limit)
 
@@ -214,17 +214,76 @@ class FundamentalEvidenceProvider(EvidenceProvider):
             return EvidenceOutcome([], {"error": "fundamentals_empty"})
 
         latest = rows[0]
+        trading_currency = _text((snapshot or {}).get("currency"))
+        report_currency = _text(latest.get("currency")) or trading_currency
+        if report_currency and trading_currency and report_currency != trading_currency:
+            currency_suffix = (
+                f"；财报披露币种={report_currency}；交易币种={trading_currency}"
+                f"（注意：财报金额与每股指标按{report_currency}披露，估值输出须按汇率折算为{trading_currency}）"
+            )
+        else:
+            currency_suffix = (
+                f"；财报披露币种={report_currency or trading_currency}"
+                f"；交易币种={trading_currency or report_currency}"
+            )
         item = EvidenceItem(
             chunk_uid=stable_uid("fund", market, secid, latest.get("reportDate")),
             source_type="FUNDAMENTALS",
             trust_level=TRUST_FILED,
             title=f"{name or secid} 财报快照（最新报告期 {latest.get('reportDate')}）",
-            content="；".join(lines) + f"；币种={ (snapshot or {}).get('currency') or '' }",
+            content="；".join(lines) + currency_suffix,
             market=market,
             secid=secid,
             as_of=_text(latest.get("reportDate")) or None,
         )
         return EvidenceOutcome([item], {"hits": 1, "periods": len(lines)})
+
+
+class FxEvidenceProvider(EvidenceProvider):
+    """HKD/CNY real-time FX snapshot for HK stocks reporting in CNY."""
+
+    name = "fx"
+    timeout_seconds = 3.0
+
+    def __init__(self, fx_provider: Any) -> None:
+        self._provider = fx_provider
+
+    async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
+        if self._provider is None:
+            return EvidenceOutcome([], {"skipped": "no_fx_provider"})
+        market, secid, _ = _scope(task)
+        if not market or not secid:
+            return EvidenceOutcome([], {"error": "missing_scope"})
+        if market != MARKET_HK_STOCK:
+            return EvidenceOutcome([], {"skipped": "not_needed_for_a_share"})
+        try:
+            payload = await self._provider.fetch("HKD", "CNY")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("fx evidence lookup failed: %s", exc)
+            return EvidenceOutcome([], {"error": f"{type(exc).__name__}"})
+
+        rate = _positive_decimal((payload or {}).get("rate"))
+        if rate is None:
+            return EvidenceOutcome([], {"error": str((payload or {}).get("error") or "fx_unavailable")})
+
+        inv = (Decimal(1) / rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        rate_str = rate.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        as_of = _text((payload or {}).get("asOf"))[:19] or datetime.now(tz=SHANGHAI).date().isoformat()
+        source = _text((payload or {}).get("source")) or "FX"
+        item = EvidenceItem(
+            chunk_uid=stable_uid("fx", market, secid, as_of),
+            source_type="FX",
+            trust_level=TRUST_FILED,
+            title="港元/人民币实时汇率快照",
+            content=(
+                f"1 HKD = {rate_str} CNY（1 CNY ≈ {inv} HKD），时点={as_of}，来源={source}"
+                "（供港股人民币财报折算港元每股内在价值使用）"
+            ),
+            market=market,
+            secid=secid,
+            as_of=as_of[:10] if len(as_of) >= 10 else as_of,
+        )
+        return EvidenceOutcome([item], {"hits": 1, "rate": str(rate_str), "source": source})
 
 
 class QuoteEvidenceProvider(EvidenceProvider):
@@ -265,7 +324,22 @@ class QuoteEvidenceProvider(EvidenceProvider):
         if snap.get("last") in (None, ""):
             return EvidenceOutcome([], {"error": str(snap.get("error") or "quote_unavailable")})
 
-        parts = [f"{label}={snap[key]}" for key, label in self._FIELDS if snap.get(key) not in (None, "")]
+        def _fmt_quote_val(key: str, raw: Any) -> str:
+            if key == "marketCap":
+                try:
+                    yi = (Decimal(str(raw).strip()) / Decimal("100000000")).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    return f"{yi}亿元"
+                except (InvalidOperation, ValueError):
+                    return str(raw)
+            if key in ("last", "changePct", "pe", "pb", "dividendYield"):
+                try:
+                    return str(Decimal(str(raw).strip()).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                except (InvalidOperation, ValueError):
+                    return str(raw)
+            return str(raw)
+
+        parts = [f"{label}={_fmt_quote_val(key, snap[key])}" for key, label in self._FIELDS if snap.get(key) not in (None, "")]
         as_of = _text(snap.get("asOf"))[:10] or datetime.now(tz=SHANGHAI).date().isoformat()
         item = EvidenceItem(
             chunk_uid=stable_uid("quote", market, secid, as_of),

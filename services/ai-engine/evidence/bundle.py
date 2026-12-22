@@ -22,6 +22,9 @@ SOURCE_LABELS = {
     "RAG": "RAG 文档",
     "FUNDAMENTALS": "财报快照",
     "QUOTE": "实时行情快照",
+    "VALUATION_HISTORY": "历史估值分位",
+    "DIVIDEND": "分红历史",
+    "FX": "汇率快照",
     "ANNOUNCEMENT": "公司公告",
     "EXTERNAL_WEB": "外部网页",
     "TASK": "任务预置证据",
@@ -31,12 +34,15 @@ SHORT_LABELS = {
     "RAG": "RAG",
     "FUNDAMENTALS": "财报",
     "QUOTE": "行情",
+    "VALUATION_HISTORY": "估值分位",
+    "DIVIDEND": "分红",
+    "FX": "汇率",
     "ANNOUNCEMENT": "公告",
     "EXTERNAL_WEB": "网页",
     "TASK": "预置",
 }
 
-MAX_ITEM_CHARS = 1200
+MAX_ITEM_CHARS = 2800
 
 
 def stable_uid(prefix: str, *parts: Any) -> str:

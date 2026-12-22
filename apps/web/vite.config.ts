@@ -9,7 +9,29 @@ export default defineConfig({
       '/api/v2': {
         target: 'http://127.0.0.1:8081',
         changeOrigin: true,
-        ws: true,
+        timeout: 0,
+        proxyTimeout: 0,
+        configure(proxy) {
+          proxy.on('error', (err, _req, res) => {
+            console.warn('[vite-proxy] /api/v2 error:', err.message)
+            if (res && 'headersSent' in res && !res.headersSent) {
+              res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+              res.end(JSON.stringify({ success: false, code: 'UPSTREAM_ERROR', message: '后端服务暂不可用，请稍后重试' }))
+            }
+          })
+          proxy.on('proxyReq', (proxyReq) => {
+            proxyReq.on('error', () => {
+              // ignore aborted upstream request sockets to keep dev server alive
+            })
+          })
+          proxy.on('proxyRes', (proxyRes, req) => {
+            req.on('close', () => {
+              if (!proxyRes.complete) {
+                proxyRes.destroy()
+              }
+            })
+          })
+        },
       },
     },
   },

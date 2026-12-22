@@ -92,6 +92,7 @@ class MySqlMetadataStore:
         sql = (
             "SELECT c.chunk_uid, c.content, c.market, c.secid, d.user_id, c.source_type, "
             "       c.fiscal_period, c.is_table, c.page_no, c.section_path, "
+            "       d.doc_uid, d.title AS document_title, d.file_name, d.source_url, "
             "       MATCH(c.content) AGAINST(%s IN NATURAL LANGUAGE MODE) AS ft_score "
             "FROM rag_chunks_meta c "
             "INNER JOIN rag_documents d ON d.doc_uid = c.doc_uid "
@@ -117,15 +118,60 @@ class MySqlMetadataStore:
                         "secid": row[3], "user_id": row[4], "source_type": row[5],
                         "fiscal_period": row[6], "is_table": bool(row[7]),
                         "page_no": row[8], "section_path": row[9],
-                        "ft_score": float(row[10] or 0.0),
+                        "doc_uid": row[10], "document_title": row[11],
+                        "file_name": row[12], "source_url": row[13],
+                        "ft_score": float(row[14] or 0.0),
                     }
                 item["is_table"] = bool(item.get("is_table"))
                 item["ft_score"] = float(item.get("ft_score") or 0.0)
+                if not item.get("title"):
+                    item["title"] = item.get("document_title") or item.get("file_name")
                 results.append(item)
             return results
         except Exception as exc:
             logger.warning("mysql ngram search failed: %s", exc)
             return []
+
+    def lookup_doc_meta(self, chunk_uids: list[str]) -> dict[str, dict[str, Any]]:
+        """Batch-enrich chunk hits with owning document title, file name and source URL."""
+        cleaned = [str(uid).strip() for uid in chunk_uids if str(uid).strip()]
+        if not cleaned:
+            return {}
+        placeholders = ", ".join(["%s"] * len(cleaned))
+        sql = (
+            "SELECT c.chunk_uid, d.doc_uid, d.title, d.file_name, d.source_url "
+            "FROM rag_chunks_meta c "
+            "INNER JOIN rag_documents d ON d.doc_uid = c.doc_uid "
+            f"WHERE c.chunk_uid IN ({placeholders})"
+        )
+        try:
+            with self._connection_factory() as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(sql, tuple(cleaned))
+                    rows = cursor.fetchall() or []
+            meta: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                if isinstance(row, dict):
+                    uid = str(row.get("chunk_uid") or "")
+                    doc_uid = row.get("doc_uid")
+                    doc_title = row.get("title")
+                    file_name = row.get("file_name")
+                    source_url = row.get("source_url")
+                else:
+                    uid = str(row[0] or "")
+                    doc_uid, doc_title, file_name, source_url = row[1], row[2], row[3], row[4]
+                if uid:
+                    meta[uid] = {
+                        "doc_uid": doc_uid,
+                        "document_title": doc_title,
+                        "title": doc_title or file_name,
+                        "file_name": file_name,
+                        "source_url": source_url,
+                    }
+            return meta
+        except Exception as exc:
+            logger.warning("mysql doc meta lookup failed: %s", exc)
+            return {}
 
 
 def make_mysql_connection_factory(cfg: Any):
@@ -172,7 +218,9 @@ class Ingestor:
         normalized_source = source_type if source_type in _ALLOWED_SOURCE_TYPES else "OTHER"
         decorated = [
             _DecoratedChunk(chunk, market=market, secid=secid,
-                            fiscal_period=fiscal_period, source_type=normalized_source)
+                            fiscal_period=fiscal_period, source_type=normalized_source,
+                            doc_uid=uid, document_title=title, file_name=file_name,
+                            source_url=source_url)
             for chunk in chunks
         ]
 
@@ -196,6 +244,7 @@ class Ingestor:
         stored = self._retriever.upsert_chunks(
             decorated, market=market, secid=secid, user_id=user_id,
             source_type=normalized_source, fiscal_period=fiscal_period,
+            doc_uid=uid, document_title=title, file_name=file_name, source_url=source_url,
         )
         logger.info("ingested doc=%s market=%s secid=%s chunks=%d", uid, market, secid, len(stored))
         return IngestResult(doc_uid=uid, page_count=page_count,
@@ -211,6 +260,10 @@ class _DecoratedChunk:
     secid: str
     fiscal_period: str | None
     source_type: str
+    doc_uid: str | None = None
+    document_title: str | None = None
+    file_name: str | None = None
+    source_url: str | None = None
 
     @property
     def chunk_uid(self) -> str:

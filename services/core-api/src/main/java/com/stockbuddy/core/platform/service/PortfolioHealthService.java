@@ -26,6 +26,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -46,6 +47,7 @@ public class PortfolioHealthService {
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     private static final int QUOTE_CHUNK = 50;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter DISPLAY_TIME = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm");
 
     private final HoldingMapper holdingMapper;
     private final HoldingHealthReportMapper reportMapper;
@@ -112,7 +114,7 @@ public class PortfolioHealthService {
         List<HoldingView> views = holdings.stream().map(portfolioService::toView).toList();
 
         Map<String, Object> snapshot = new LinkedHashMap<>();
-        snapshot.put("generatedAt", LocalDateTime.now(ZONE).toString());
+        snapshot.put("generatedAt", DISPLAY_TIME.format(LocalDateTime.now(ZONE)));
         snapshot.put("note", "分币种独立分析，不做汇率折算；不使用任何买卖目标价。");
         List<Map<String, Object>> currencies = new ArrayList<>();
         for (String currency : List.of("CNY", "HKD")) {

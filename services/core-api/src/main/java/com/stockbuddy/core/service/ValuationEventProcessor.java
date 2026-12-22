@@ -255,6 +255,10 @@ public class ValuationEventProcessor {
         if (!degraded && result != null) {
             entity.setWeightedValue(result.weightedValue());
             entity.setUncertainty(result.uncertainty());
+            JsonNode qualityFlags = valuation.path("quality_flags");
+            if (qualityFlags.isArray() && !qualityFlags.isEmpty()) {
+                entity.setQualityFlags(qualityFlags.toString());
+            }
             JsonNode scenarios = valuation.path("scenarios");
             entity.setScenariosJson(scenarios.isMissingNode() ? null : scenarios.toString());
             entity.setStructureStatus("OK");

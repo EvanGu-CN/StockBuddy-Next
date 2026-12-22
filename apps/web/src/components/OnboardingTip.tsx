@@ -6,7 +6,7 @@ const STORAGE_KEY = 'sb.onboarding.workbench.v1'
  * 工作台首次引导：只在第一次进入时出现，关闭后写入 localStorage 不再打扰。
  * 不阻塞任何操作——卡片固定在区块下方，随时可关。
  */
-export default function OnboardingTip() {
+export default function OnboardingTip({ completedAll = false }: { completedAll?: boolean }) {
   const [dismissed, setDismissed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(STORAGE_KEY) === '1'
@@ -15,7 +15,7 @@ export default function OnboardingTip() {
     }
   })
 
-  if (dismissed) {
+  if (dismissed || completedAll) {
     return null
   }
 

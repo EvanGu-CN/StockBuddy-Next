@@ -257,7 +257,7 @@ public class MarketService {
                 return cached.get();
             }
         }
-        String tradeDate = lastTradingDay().toString();
+        String tradeDate = currentOrLastTradingDay().toString();
         try {
             MarketUpstreamGateway.BreadthUpstream upstream = gateway.breadth(tradeDate);
             MarketBreadthService.Validated validated = breadthService.validate(upstream);
@@ -266,12 +266,15 @@ public class MarketService {
             }
             MarketBreadthView view = validated.view();
             String day = view.tradeDate() == null ? tradeDate : view.tradeDate();
+            String asOf = (upstream.asOf() != null && upstream.asOf().contains("T"))
+                    ? upstream.asOf()
+                    : java.time.OffsetDateTime.now(zone).withNano(0).toString();
             repository.replaceBreadth(new MarketSnapshotRepository.BreadthSnapshot(day, view.total(),
                     view.up(), view.down(), view.flat(), view.unknown(), view.limitUp(),
                     view.limitDown(), view.method(), upstream.source() == null ? SOURCE_EASTMONEY
                     : upstream.source(), LocalDateTime.now(zone)));
             MarketSectionView<MarketBreadthView> section = new MarketSectionView<>(
-                    MarketSectionView.STATUS_OK, false, day, day,
+                    MarketSectionView.STATUS_OK, false, asOf, day,
                     upstream.source() == null ? SOURCE_EASTMONEY : upstream.source(),
                     upstream.error(), view);
             cache.put(SECTION_BREADTH, section);
@@ -307,19 +310,22 @@ public class MarketService {
                 return cached.get();
             }
         }
-        String tradeDate = lastTradingDay().toString();
+        String tradeDate = currentOrLastTradingDay().toString();
         try {
             MarketUpstreamGateway.SectorUpstream upstream = gateway.sectors(properties.getSectorTop());
             if (upstream.gainers().isEmpty() && upstream.losers().isEmpty() && upstream.inflows().isEmpty()) {
                 return rememberDegraded(SECTION_SECTORS, degradeSectors(
                         upstream.error() == null ? "sector_unavailable" : upstream.error()));
             }
+            String asOf = (upstream.fetchedAt() != null && upstream.fetchedAt().contains("T"))
+                    ? upstream.fetchedAt()
+                    : java.time.OffsetDateTime.now(zone).withNano(0).toString();
             MarketSectorView view = new MarketSectorView(tradeDate, upstream.gainers(), upstream.losers(),
                     upstream.inflows());
             repository.replaceSectors(tradeDate, view,
                     upstream.source() == null ? SOURCE_EASTMONEY : upstream.source(), LocalDateTime.now(zone));
             MarketSectionView<MarketSectorView> section = new MarketSectionView<>(
-                    MarketSectionView.STATUS_OK, false, null, tradeDate,
+                    MarketSectionView.STATUS_OK, false, asOf, tradeDate,
                     upstream.source() == null ? SOURCE_EASTMONEY : upstream.source(), upstream.error(), view);
             cache.put(SECTION_SECTORS, section);
             cache.putLastGood(SECTION_SECTORS, section);
@@ -358,10 +364,10 @@ public class MarketService {
                 status("valuations", valuations), status("breadth", breadth),
                 status("sectors", sectors));
         List<String> unavailable = List.of(
-                "两融余额：东方财富 RPT_RZRQ_LSHJ 报表不存在（code 9501），未接入",
-                "北向资金实时：交易所已停止披露，未接入",
-                "指数 PB 分位：免费源仅提供 peg 字段，未派生 PB",
-                "创业板指估值：中证指数官网无该指数序列（NO_SOURCE）");
+                "两融余额：当前数据源暂未开放，未接入",
+                "北向资金实时：交易所已停止盘中实时披露，未接入",
+                "指数 PB 分位：当前公开数据源仅提供估值倍数，暂不展示 PB 分位",
+                "创业板指估值：公开指数源暂未提供历史估值序列");
         return MarketSectionView.ok(new MarketCoverageView(sources, unavailable), null, null, null);
     }
 
@@ -381,7 +387,7 @@ public class MarketService {
                 MarketUpstreamGateway.ValuationUpstream upstream =
                         gateway.indexValuation(meta.code(), years);
                 if (upstream.items() == null || upstream.items().isEmpty()) {
-                    note = "该指数在免费源没有估值序列（NO_SOURCE）";
+                    note = "该指数暂未提供公开历史估值序列";
                     cache.putNote(meta.code(), note);
                 } else {
                     repository.replaceValuationSeries(meta.code(), upstream.items(),
@@ -402,7 +408,7 @@ public class MarketService {
 
         IndexPercentileEngine.Result result = percentileEngine.compute(series, cutoff);
         if (note == null && MarketSectionView.STATUS_NO_SOURCE.equals(result.status())) {
-            note = "该指数在免费源没有估值序列（NO_SOURCE）";
+            note = "该指数暂未提供公开历史估值序列";
         }
         return new IndexValuationView(meta.code(), meta.name(), years + "y", result.status(),
                 result.current(), result.percentile(), result.sampleCount(), result.latestTradeDate(),
@@ -446,6 +452,20 @@ public class MarketService {
     private LocalDate lastTradingDay() {
         LocalDate day = LocalDate.now(zone);
         if (LocalTime.now(zone).isBefore(A_SHARE_CLOSE)) {
+            day = day.minusDays(1);
+        }
+        while (day.getDayOfWeek() == DayOfWeek.SATURDAY || day.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            day = day.minusDays(1);
+        }
+        return day;
+    }
+
+    /** Today during weekday trading/post-close hours (>= 09:30 Asia/Shanghai); previous weekday otherwise. */
+    private LocalDate currentOrLastTradingDay() {
+        LocalDate day = LocalDate.now(zone);
+        LocalTime now = LocalTime.now(zone);
+        boolean weekend = day.getDayOfWeek() == DayOfWeek.SATURDAY || day.getDayOfWeek() == DayOfWeek.SUNDAY;
+        if (!weekend && now.isBefore(LocalTime.of(9, 30))) {
             day = day.minusDays(1);
         }
         while (day.getDayOfWeek() == DayOfWeek.SATURDAY || day.getDayOfWeek() == DayOfWeek.SUNDAY) {

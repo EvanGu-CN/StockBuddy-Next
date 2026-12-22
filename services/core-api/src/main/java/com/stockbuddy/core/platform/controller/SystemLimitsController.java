@@ -22,6 +22,7 @@ public class SystemLimitsController {
     public record SystemLimitsView(int valuationUnitPoints,
                                    int researchUnitPoints,
                                    int askDypPoints,
+                                   int holdingHealthPoints,
                                    int weeklyPointsLimit,
                                    int maxConcurrentBatches,
                                    int rateLimitPerMinute,
@@ -41,6 +42,9 @@ public class SystemLimitsController {
 
     @Value("${stockbuddy.governance.ask-dyp-points:1}")
     private int askDypPoints;
+
+    @Value("${stockbuddy.jobs.holding-health-points:2}")
+    private int holdingHealthPoints;
 
     @Value("${stockbuddy.governance.weekly-points-limit:200}")
     private int weeklyPointsLimit;
@@ -66,7 +70,7 @@ public class SystemLimitsController {
     public ApiResponse<SystemLimitsView> limits() {
         UserContext.requireUserId();
         return ApiResponse.ok(new SystemLimitsView(valuationUnitPoints, researchUnitPoints,
-                askDypPoints, weeklyPointsLimit, maxConcurrentBatches, rateLimitPerMinute,
+                askDypPoints, holdingHealthPoints, weeklyPointsLimit, maxConcurrentBatches, rateLimitPerMinute,
                 quoteProperties.getRefreshLimit(), quoteProperties.getRefreshWindowSeconds(),
                 marketProperties.getRefreshLimit(), marketProperties.getRefreshWindowSeconds(),
                 marketProperties.getMinSamples(), engineVersion));

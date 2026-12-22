@@ -107,6 +107,22 @@ class PriceReferenceServiceTest {
     }
 
     @Test
+    void topLevelArrayScenariosPopulateBandInPriceReferences() throws Exception {
+        String token = registerAndLogin();
+        long stockId = createStock(token, "A_SHARE", "1.601318");
+        seedValuation(token, "A_SHARE", "1.601318", "60.000",
+                "[{\"name\":\"bear\",\"value\":45},{\"name\":\"base\",\"value\":60},{\"name\":\"bull\",\"value\":75}]");
+        stubQuote("A_SHARE", "1.601318", "58.32", "10.00", "1.50", "2026-10-02T10:00:00+08:00");
+
+        mockMvc.perform(get("/api/v2/stocks/" + stockId + "/price-references")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.valuation.low").value("45"))
+                .andExpect(jsonPath("$.data.valuation.mid").value("60"))
+                .andExpect(jsonPath("$.data.valuation.high").value("75"));
+    }
+
+    @Test
     void anotherUsersStockIsNotFound() throws Exception {
         String owner = registerAndLogin();
         String other = registerAndLogin();

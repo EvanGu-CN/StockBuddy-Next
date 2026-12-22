@@ -479,7 +479,7 @@ class TencentBreadthProvider:
         return {
             "source": TENCENT_SOURCE,
             "fetchedAt": now.isoformat(timespec="seconds"),
-            "asOf": limit_up_date or limit_down_date,
+            "asOf": now.isoformat(timespec="seconds"),
             "tradeDate": limit_up_date or limit_down_date,
             "total": counts.get("total"),
             "up": counts.get("up"),

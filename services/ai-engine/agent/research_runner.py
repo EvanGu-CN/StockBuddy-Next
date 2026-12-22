@@ -317,9 +317,16 @@ class ResearchRunner:
             error_code = "EVIDENCE_INSUFFICIENT"
             error_message = "未检索到可引用的证据块"
 
-        citations = [{"chunk_uid": hit.get("chunk_uid"), "page_no": hit.get("page_no"),
-                      "section_path": hit.get("section_path")}
-                     for hit in hits if hit.get("chunk_uid")]
+        citations = [{
+            "chunk_uid": hit.get("chunk_uid"),
+            "title": hit.get("document_title") or hit.get("title") or hit.get("file_name"),
+            "source_type": hit.get("source_type"),
+            "as_of": hit.get("as_of"),
+            "url": hit.get("source_url") or hit.get("url"),
+            "snippet": str(hit.get("content") or "").strip()[:260] or None,
+            "page_no": hit.get("page_no"),
+            "section_path": hit.get("section_path"),
+        } for hit in hits if hit.get("chunk_uid")]
         return build(
             status,
             reportMarkdown=report,
@@ -543,7 +550,9 @@ def _source_label(hit: dict[str, Any]) -> str:
     elif as_of:
         parts.append(as_of)
     if section:
-        parts.append(section)
+        normalized_section = section.replace(" ", "")
+        if page is None or normalized_section != f"第{page}页":
+            parts.append(section)
     return f"（{' '.join(parts)}）" if parts else " "
 
 

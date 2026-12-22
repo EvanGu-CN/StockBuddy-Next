@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import type { Holding, HoldingTransaction, Stock } from '../../api/types'
-import { EMPTY, formatMoney, formatNumber, formatSignedPct, trendClass } from '../../lib/format'
+import { EMPTY, formatMoney, formatMoneyPrice, formatNumber, formatPrice, formatSignedPct, trendClass } from '../../lib/format'
 import { displayStockCode } from '../../lib/stockCode'
 import { useCompanyDrawer } from '../CompanyDrawer'
 import PriceLadderRuler from '../PriceLadderRuler'
@@ -17,6 +18,7 @@ const TX_LABELS: Record<string, string> = {
 export interface HoldingDrawerProps {
   holding: Holding | null
   matchedStock: Stock | null
+  quotePrice?: number | null
   currencyMarketValue: number
   transactions: HoldingTransaction[]
   onClose: () => void
@@ -29,6 +31,7 @@ export interface HoldingDrawerProps {
 export default function HoldingDrawer({
   holding,
   matchedStock,
+  quotePrice,
   currencyMarketValue,
   transactions,
   onClose,
@@ -79,9 +82,11 @@ export default function HoldingDrawer({
 
   const rawLast = matchedStock?.quote?.last
   const livePrice =
-    rawLast !== null && rawLast !== undefined && Number.isFinite(Number(rawLast))
-      ? Number(rawLast)
-      : null
+    typeof quotePrice === 'number' && Number.isFinite(quotePrice) && quotePrice > 0
+      ? quotePrice
+      : rawLast !== null && rawLast !== undefined && Number.isFinite(Number(rawLast))
+        ? Number(rawLast)
+        : null
   const marketValue = livePrice !== null ? livePrice * holding.quantity : holding.costValue
   const unrealizedPnl = livePrice !== null ? (livePrice - holding.averageCost) * holding.quantity : null
   const unrealizedPct =
@@ -134,7 +139,7 @@ export default function HoldingDrawer({
             </div>
             <div className="num mt-1 text-xs text-fg-muted">
               {displayStockCode(holding.secid)} · 持股 {formatNumber(holding.quantity, 0)} 股 · 均价{' '}
-              {formatNumber(holding.averageCost, 3)}
+              {formatPrice(holding.averageCost, holding.currency)}
             </div>
           </div>
           <button type="button" className="btn-ghost min-h-[30px] px-2.5 py-1 text-xs" onClick={onClose}>
@@ -148,7 +153,7 @@ export default function HoldingDrawer({
             <div className="rounded-xl border border-line bg-surface p-3">
               <div className="text-fg-muted">现价 / 市值</div>
               <div className="num mt-1 text-base font-bold text-fg">
-                {livePrice === null ? '行情缺失' : formatMoney(livePrice, holding.currency)}
+                {livePrice === null ? '行情缺失' : formatMoneyPrice(livePrice, holding.currency)}
               </div>
               <div className="num mt-0.5 text-fg-muted">
                 {livePrice === null
@@ -264,11 +269,13 @@ export default function HoldingDrawer({
                     </div>
                     <div className="num text-right">
                       <div className="text-fg">
-                        {tx.quantity > 0
-                          ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatNumber(tx.price, 3)}`
-                          : tx.cashAmount !== null
-                            ? formatMoney(tx.cashAmount, tx.currency)
-                            : EMPTY}
+                        {tx.txType === 'DIVIDEND' || tx.txType === 'FEE'
+                          ? formatMoney(tx.cashAmount ?? tx.quantity * tx.price, tx.currency)
+                          : tx.quantity > 0
+                            ? `${formatNumber(tx.quantity, 0)} 股 @ ${formatPrice(tx.price, tx.currency)}`
+                            : tx.cashAmount !== null
+                              ? formatMoney(tx.cashAmount, tx.currency)
+                              : EMPTY}
                       </div>
                       {tx.realizedPnl !== null && (
                         <div className={trendClass(tx.realizedPnl)}>
@@ -284,10 +291,10 @@ export default function HoldingDrawer({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-5 py-3.5">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
-              className="btn-ghost min-h-[32px] px-3 py-1 text-xs"
+              className="btn-ghost min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
               onClick={() => {
                 onClose()
                 onEditHolding(holding)
@@ -295,18 +302,43 @@ export default function HoldingDrawer({
             >
               编辑
             </button>
+            <Link
+              to={
+                matchedStock
+                  ? `/watchlist?stockId=${matchedStock.id}`
+                  : `/watchlist?market=${encodeURIComponent(holding.market)}&secid=${encodeURIComponent(holding.secid)}`
+              }
+              onClick={onClose}
+              className="btn-ghost min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
+            >
+              改档位
+            </Link>
+            <Link
+              to={matchedStock ? `/valuation?stocks=${matchedStock.id}` : '/valuation'}
+              onClick={onClose}
+              className="btn-ghost min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
+            >
+              AI 估值
+            </Link>
+            <Link
+              to={`/research?market=${encodeURIComponent(holding.market)}&secid=${encodeURIComponent(holding.secid)}`}
+              onClick={onClose}
+              className="btn-ghost min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
+            >
+              深度研报
+            </Link>
             <button
               type="button"
-              className="btn-danger min-h-[32px] px-3 py-1 text-xs"
+              className="btn-danger min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
               onClick={() => onDeleteHolding(holding)}
             >
               删除
             </button>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-1.5">
             <button
               type="button"
-              className="btn-ghost min-h-[32px] px-3 py-1 text-xs"
+              className="btn-ghost min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
               onClick={() => {
                 onClose()
                 openCompany({
@@ -321,7 +353,7 @@ export default function HoldingDrawer({
             </button>
             <button
               type="button"
-              className="btn-primary min-h-[32px] px-3 py-1 text-xs"
+              className="btn-primary min-h-[30px] whitespace-nowrap px-3 py-1 text-xs"
               onClick={() => {
                 onClose()
                 onOpenTrade(holding.id)

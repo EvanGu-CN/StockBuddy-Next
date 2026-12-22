@@ -56,41 +56,94 @@ public class ValuationContractValidator {
 
         BigDecimal weightedSum = BigDecimal.ZERO;
         BigDecimal probabilitySum = BigDecimal.ZERO;
-        BigDecimal bear = null;
-        BigDecimal base = null;
-        BigDecimal bull = null;
+        ScenarioBand bear = null;
+        ScenarioBand base = null;
+        ScenarioBand bull = null;
+        boolean anyBand = false;
 
         for (JsonNode scenario : scenarios) {
             String name = scenario.path("name").asText("").toLowerCase(Locale.ROOT);
-            BigDecimal value = decimal(scenario.path("value"));
             BigDecimal probability = decimal(scenario.path("probability"));
-            if (value == null || probability == null) {
+            if (probability == null) {
                 errors.add("scenario " + name + " has non-numeric value/probability");
                 continue;
-            }
-            if (value.signum() <= 0) {
-                errors.add("scenario " + name + " value must be positive");
             }
             if (probability.signum() < 0) {
                 errors.add("scenario " + name + " probability must be non-negative");
             }
+
+            boolean hasBandField = hasNonNull(scenario, "low")
+                    || hasNonNull(scenario, "mid")
+                    || hasNonNull(scenario, "high");
+            ScenarioBand band;
+            if (hasBandField) {
+                anyBand = true;
+                BigDecimal low = decimal(scenario.path("low"));
+                BigDecimal mid = decimal(scenario.path("mid"));
+                BigDecimal high = decimal(scenario.path("high"));
+                if (low == null || mid == null || high == null) {
+                    errors.add("scenario " + name + " band requires numeric low/mid/high");
+                    continue;
+                }
+                if (low.signum() <= 0 || mid.signum() <= 0 || high.signum() <= 0) {
+                    errors.add("scenario " + name + " value must be positive");
+                }
+                if (low.compareTo(mid) > 0 || mid.compareTo(high) > 0) {
+                    errors.add("scenario " + name + " must satisfy low <= mid <= high");
+                }
+                if (hasNonNull(scenario, "value")) {
+                    BigDecimal rawValue = decimal(scenario.path("value"));
+                    if (rawValue == null || rawValue.subtract(mid).abs().compareTo(TOLERANCE) > 0) {
+                        errors.add("scenario " + name + " value must match mid");
+                    }
+                }
+                band = new ScenarioBand(low, mid, high);
+            } else {
+                BigDecimal value = decimal(scenario.path("value"));
+                if (value == null) {
+                    errors.add("scenario " + name + " has non-numeric value/probability");
+                    continue;
+                }
+                if (value.signum() <= 0) {
+                    errors.add("scenario " + name + " value must be positive");
+                }
+                band = new ScenarioBand(value, value, value);
+            }
+
             probabilitySum = probabilitySum.add(probability);
-            weightedSum = weightedSum.add(value.multiply(probability).divide(HUNDRED, 6, RoundingMode.HALF_UP));
+            weightedSum = weightedSum.add(band.mid().multiply(probability).divide(HUNDRED, 6, RoundingMode.HALF_UP));
             switch (name) {
-                case "bear" -> bear = value;
-                case "base" -> base = value;
-                case "bull" -> bull = value;
+                case "bear" -> bear = band;
+                case "base" -> base = band;
+                case "bull" -> bull = band;
                 default -> errors.add("unknown scenario name: " + name);
             }
         }
 
         if (bear == null || base == null || bull == null) {
             errors.add("bear/base/bull scenarios are all required");
-        } else if (bear.compareTo(base) > 0 || base.compareTo(bull) > 0) {
-            errors.add("scenario ordering must satisfy bear <= base <= bull");
+        } else {
+            if (bear.mid().compareTo(base.mid()) > 0 || base.mid().compareTo(bull.mid()) > 0) {
+                errors.add("scenario ordering must satisfy bear <= base <= bull");
+            } else if (anyBand && (bear.mid().compareTo(base.mid()) >= 0 || base.mid().compareTo(bull.mid()) >= 0)) {
+                errors.add("scenario ordering must satisfy bear.mid < base.mid < bull.mid");
+            }
+            if (anyBand && (bear.high().compareTo(base.mid()) > 0 || base.mid().compareTo(bull.low()) > 0)) {
+                errors.add("scenario band boundaries must satisfy bear.high <= base.mid <= bull.low");
+            }
         }
         if (probabilitySum.subtract(HUNDRED).abs().compareTo(new BigDecimal("0.01")) > 0) {
             errors.add("scenario probabilities must sum to 100, got " + probabilitySum);
+        }
+
+        JsonNode stress = root.path("downside_stress");
+        if (stress.isObject() && hasNonNull(stress, "value")) {
+            BigDecimal stressValue = decimal(stress.path("value"));
+            if (stressValue == null || stressValue.signum() <= 0) {
+                errors.add("downside_stress value must be positive");
+            } else if (bear != null && stressValue.compareTo(bear.mid()) > 0) {
+                errors.add("downside_stress value must be <= bear.mid");
+            }
         }
 
         BigDecimal recomputed = weightedSum.setScale(3, RoundingMode.HALF_UP);
@@ -101,7 +154,7 @@ public class ValuationContractValidator {
             errors.add("weighted_value mismatch: model=" + provided + " server=" + recomputed);
         }
         if (bear != null && bull != null
-                && (recomputed.compareTo(bear) < 0 || recomputed.compareTo(bull) > 0)) {
+                && (recomputed.compareTo(bear.low()) < 0 || recomputed.compareTo(bull.high()) > 0)) {
             errors.add("weighted value outside bear..bull range");
         }
 
@@ -111,6 +164,14 @@ public class ValuationContractValidator {
         }
 
         return new ContractValidationResult(errors.isEmpty(), recomputed, uncertainty, errors);
+    }
+
+    private record ScenarioBand(BigDecimal low, BigDecimal mid, BigDecimal high) {
+    }
+
+    private boolean hasNonNull(JsonNode node, String field) {
+        JsonNode child = node.path(field);
+        return !child.isMissingNode() && !child.isNull();
     }
 
     private void rejectForbiddenKeys(JsonNode node, List<String> errors) {

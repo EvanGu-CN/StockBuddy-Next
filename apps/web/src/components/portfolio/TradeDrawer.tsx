@@ -4,12 +4,13 @@ import { api } from '../../api/client'
 import type {
   Currency,
   Holding,
+  HoldingTransaction,
   Stock,
   TransactionInput,
   TransactionType,
 } from '../../api/types'
 import { errorText } from '../../lib/errors'
-import { EMPTY, formatMoney, formatNumber, trendClass } from '../../lib/format'
+import { EMPTY, formatMoney, formatNumber, formatPrice, trendClass } from '../../lib/format'
 
 const TX_OPTIONS: { value: TransactionType; label: string }[] = [
   { value: 'BUY', label: '买入' },
@@ -31,6 +32,7 @@ export interface TradeDrawerProps {
   watchlistStocks: Stock[]
   cashByCurrency: Record<Currency, number | null>
   initialHoldingId: number | null
+  editingTransaction?: HoldingTransaction | null
   onSuccess: (message: string) => void
 }
 
@@ -41,8 +43,10 @@ export default function TradeDrawer({
   watchlistStocks,
   cashByCurrency,
   initialHoldingId,
+  editingTransaction = null,
   onSuccess,
 }: TradeDrawerProps) {
+  const isEditing = editingTransaction !== null
   const [txType, setTxType] = useState<TransactionType>('BUY')
   const [targetKey, setTargetKey] = useState('')
   const [tradeDate, setTradeDate] = useState(today)
@@ -78,6 +82,18 @@ export default function TradeDrawer({
       return
     }
     setError(null)
+    if (editingTransaction !== null) {
+      setTxType(editingTransaction.txType)
+      setTargetKey(`holding:${editingTransaction.holdingId}`)
+      setTradeDate(editingTransaction.tradeDate)
+      setQuantity(String(editingTransaction.quantity ?? 0))
+      setPrice(String(editingTransaction.price ?? 0))
+      setFee(String(editingTransaction.fee ?? 0))
+      setCashAmount(editingTransaction.cashAmount != null ? String(editingTransaction.cashAmount) : '')
+      setNote(editingTransaction.note ?? '')
+      return
+    }
+    setTxType('BUY')
     setTradeDate(today())
     setCashAmount('')
     setNote('')
@@ -108,7 +124,7 @@ export default function TradeDrawer({
     } else {
       setPrice('')
     }
-  }, [open, initialHoldingId, holdings, unheldWatchlist, stockByKey])
+  }, [open, initialHoldingId, editingTransaction, holdings, unheldWatchlist, stockByKey])
 
   useEffect(() => {
     if (!open) {
@@ -244,9 +260,9 @@ export default function TradeDrawer({
       newQty = oldQty + qtyNum
       newAvg = newQty > 0 ? (oldQty * oldAvg + gross + feeNum) / newQty : 0
     } else if (txType === 'DIVIDEND') {
-      const cashDelta = overrideCash !== null ? overrideCash : gross
+      const cashDelta = overrideCash !== null ? overrideCash : 0
       if (cashDelta <= 0) {
-        blockReason = '分红金额必须大于 0（可填在现金金额框）'
+        blockReason = '请输入大于 0 的现金分红金额'
       }
       if (cashBefore !== null) {
         cashAfter = cashBefore + cashDelta
@@ -254,7 +270,7 @@ export default function TradeDrawer({
     } else if (txType === 'FEE') {
       const cashDelta = overrideCash !== null ? overrideCash : feeNum
       if (cashDelta <= 0) {
-        blockReason = '费用金额必须大于 0'
+        blockReason = '请输入大于 0 的费用金额'
       }
       if (cashBefore !== null) {
         cashAfter = cashBefore - cashDelta
@@ -314,11 +330,19 @@ export default function TradeDrawer({
         cashAmount: cashAmount.trim() === '' ? null : Number(cashAmount),
         note: note.trim() || null,
       }
-      await api.portfolio.createTransaction(payload)
+      if (isEditing && editingTransaction !== null) {
+        await api.portfolio.updateTransaction(editingTransaction.id, payload)
+      } else {
+        await api.portfolio.createTransaction(payload)
+      }
       return holding.stockName
     },
     onSuccess: (stockName) => {
-      onSuccess(`已记账「${stockName}」，持仓均价与现金账户已同步重算`)
+      onSuccess(
+        isEditing
+          ? `已修改「${stockName}」流水，持仓均价与现金账户已同步重算`
+          : `已记账「${stockName}」，持仓均价与现金账户已同步重算`,
+      )
       onClose()
     },
     onError: (err) => setError(errorText(err, '记账失败')),
@@ -347,9 +371,9 @@ export default function TradeDrawer({
       >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div>
-            <h2 className="text-base font-bold text-fg">记一笔交易</h2>
+            <h2 className="text-base font-bold text-fg">{isEditing ? '编辑交易流水' : '记一笔交易'}</h2>
             <p className="mt-0.5 text-xs text-fg-muted">
-              支持直接买入未持仓自选股；实时预演成交后股数、均价与现金余额
+              {isEditing ? '修改后自动重算持仓均价与可用现金' : '支持直接买入未持仓自选股；实时预演成交后股数、均价与现金余额'}
             </p>
           </div>
           <button type="button" className="btn-ghost min-h-[30px] px-2.5 py-1 text-xs" onClick={onClose}>
@@ -451,6 +475,7 @@ export default function TradeDrawer({
             </div>
           </div>
 
+          {txType !== 'DIVIDEND' && txType !== 'FEE' && (
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label" htmlFor="trade-qty">
@@ -522,11 +547,12 @@ export default function TradeDrawer({
               />
             </div>
           </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label" htmlFor="trade-cash">
-                现金金额（分红/费用可填）
+                {txType === 'DIVIDEND' ? `分红现金金额 (${targetCurrency ?? '—'})` : txType === 'FEE' ? `费用现金金额 (${targetCurrency ?? '—'})` : '现金金额（可选）'}
               </label>
               <input
                 id="trade-cash"
@@ -534,7 +560,7 @@ export default function TradeDrawer({
                 step="0.01"
                 className="input num"
                 value={cashAmount}
-                placeholder="留空按 数量×价格"
+                placeholder={txType === 'DIVIDEND' || txType === 'FEE' ? '请输入现金金额' : '留空按 数量×价格'}
                 onChange={(event) => setCashAmount(event.target.value)}
               />
             </div>
@@ -568,7 +594,7 @@ export default function TradeDrawer({
               <div className="flex items-center justify-between text-fg-muted">
                 <span>移动平均成本</span>
                 <span className="num font-semibold text-fg">
-                  {formatNumber(preview.oldAvg, 3)} → {formatNumber(preview.newAvg, 3)}
+                  {formatPrice(preview.oldAvg, targetCurrency)} → {formatPrice(preview.newAvg, targetCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between text-fg-muted">
@@ -613,7 +639,7 @@ export default function TradeDrawer({
             }
             onClick={() => submitMutation.mutate()}
           >
-            {submitMutation.isPending ? '记账提交中…' : '确认记账并重算'}
+            {submitMutation.isPending ? '提交中…' : isEditing ? '保存修改并重算' : '确认记账并重算'}
           </button>
         </div>
       </div>

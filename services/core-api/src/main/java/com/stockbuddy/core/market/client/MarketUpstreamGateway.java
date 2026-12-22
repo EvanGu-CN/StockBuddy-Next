@@ -40,6 +40,7 @@ public class MarketUpstreamGateway {
 
     public record BreadthUpstream(String source,
                                   String fetchedAt,
+                                  String asOf,
                                   String tradeDate,
                                   Integer total,
                                   Integer up,
@@ -50,6 +51,13 @@ public class MarketUpstreamGateway {
                                   Integer limitDown,
                                   String method,
                                   String error) {
+        public BreadthUpstream(String source, String fetchedAt, String tradeDate,
+                               Integer total, Integer up, Integer down, Integer flat,
+                               Integer unknown, Integer limitUp, Integer limitDown,
+                               String method, String error) {
+            this(source, fetchedAt, null, tradeDate, total, up, down, flat, unknown,
+                    limitUp, limitDown, method, error);
+        }
     }
 
     public record SectorUpstream(String source, String fetchedAt, String error,
@@ -168,6 +176,7 @@ public class MarketUpstreamGateway {
         return new BreadthUpstream(
                 text(response, "source"),
                 text(response, "fetchedAt"),
+                text(response, "asOf"),
                 text(response, "tradeDate"),
                 integer(response, "total"),
                 integer(response, "up"),

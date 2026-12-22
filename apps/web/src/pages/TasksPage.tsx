@@ -1,20 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api/client'
 import type { JobStep, TaskCenterItem, TaskDetail, TaskItem } from '../api/types'
 import { useConfirm } from '../components/ConfirmDialog'
 import DataTable, { type DataTableColumn } from '../components/DataTable'
 import EmptyState from '../components/EmptyState'
 import ErrorState from '../components/ErrorState'
+import MarkdownView from '../components/MarkdownView'
 import Modal from '../components/Modal'
 import PageHeader from '../components/PageHeader'
 import { useToast } from '../components/Toast'
 import { EvidenceReportPanel, parseEvidenceReport } from '../components/ValuationResult'
 import { errorText } from '../lib/errors'
-import { EMPTY, formatDateTime } from '../lib/format'
+import { EMPTY, formatDateTime, normalizeHealthReportMarkdown } from '../lib/format'
 import { displayStockCode } from '../lib/stockCode'
-import { useTheme } from '../lib/theme'
 import { useDocumentVisible } from '../lib/visibility'
 import {
   ACTIVE_TASK_STATUSES as ACTIVE,
@@ -43,7 +43,7 @@ function TraceChip({ traceId }: { traceId: string }) {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(traceId)
-      toast.success('追踪编号已复制，可在系统日志中检索')
+      toast.success('编号已复制')
     } catch {
       toast.error('复制失败，请手动选择编号')
     }
@@ -55,9 +55,32 @@ function TraceChip({ traceId }: { traceId: string }) {
       title={`追踪编号 ${traceId}（点击复制）`}
       onClick={() => void copy()}
     >
-      追踪编号 {traceId.slice(0, 10)}… 复制
+      追踪编号 {traceId.slice(0, 8)}… 复制
     </button>
   )
+}
+
+function progressBarClass(status: string): string {
+  if (status === 'ERROR' || status === 'FAILED') return 'bg-bad'
+  if (status === 'CANCELLED') return 'bg-fg-subtle'
+  if (status === 'PARTIAL') return 'bg-warn'
+  if (status === 'DONE' || status === 'SUCCEEDED') return 'bg-ok'
+  return 'bg-info'
+}
+
+function taskResultHref(task: TaskCenterItem): { label: string; to: string } | null {
+  if (task.conversationId != null && task.conversationId > 0) {
+    return { label: '打开对话', to: `/research/ask?conversationId=${task.conversationId}` }
+  }
+  if (task.resultId != null && String(task.resultId) !== '') {
+    if (task.resultType === 'VALUATION') {
+      return { label: '查看估值', to: `/research/library?valuationId=${task.resultId}` }
+    }
+    if (task.resultType === 'RESEARCH_REPORT') {
+      return { label: '查看研报', to: `/research/library?reportId=${task.resultId}` }
+    }
+  }
+  return null
 }
 
 function progressOf(task: TaskCenterItem): number {
@@ -74,29 +97,17 @@ function tokenText(item: TaskItem): string {
   return `${item.promptTokens ?? EMPTY} / ${item.completionTokens ?? EMPTY}`
 }
 
-/** 步骤 outputJson 只抽取前几个原始值做摘要，结构化内容仍以报告为准。 */
-function summarizeOutput(json: string | null): string {
-  if (json === null || json.trim() === '') {
-    return ''
-  }
-  try {
-    const parsed = JSON.parse(json) as unknown
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return ''
-    }
-    const parts: string[] = []
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-        parts.push(`${key}: ${String(value)}`)
-      }
-      if (parts.length >= 5) {
-        break
-      }
-    }
-    return parts.join(' · ')
-  } catch {
-    return ''
-  }
+const STEP_LABELS: Record<string, string> = {
+  normalize: '校验持仓快照',
+  concentration: '集中度分析',
+  currency: '币种暴露核算',
+  ladder: '档位偏离检查',
+  discipline: '纪律风险提醒',
+  compose: '生成体检报告',
+}
+
+function stepLabel(stepKey: string): string {
+  return STEP_LABELS[stepKey] ?? stepKey
 }
 
 function StepTimeline({ steps }: { steps: JobStep[] }) {
@@ -104,29 +115,32 @@ function StepTimeline({ steps }: { steps: JobStep[] }) {
     return <div className="text-[11px] text-slate-500">任务尚未回传步骤。</div>
   }
   return (
-    <div className="space-y-2">
-      {steps.map((step) => {
-        const duration = formatDurationMs(durationBetween(step.startedAt, step.finishedAt))
-        const summary = summarizeOutput(step.outputJson)
-        return (
-          <div key={step.stepNo} className="rounded-xl border border-line bg-ink/40 px-3 py-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-slate-200">
-                {step.stepNo}. {step.stepKey}
-              </span>
-              <span className="flex items-center gap-2">
-                <span className="num text-[11px] text-slate-500">{duration ?? EMPTY}</span>
-                <span className={`pill ${statusTone(step.status)}`}>{taskStatusLabel(step.status)}</span>
-              </span>
+    <details className="rounded-xl border border-line/70 bg-surface/50 px-3 py-2">
+      <summary className="cursor-pointer select-none text-xs font-medium text-fg-muted hover:text-fg">
+        执行步骤明细（{steps.length} 步）
+      </summary>
+      <div className="mt-2.5 space-y-2">
+        {steps.map((step) => {
+          const duration = formatDurationMs(durationBetween(step.startedAt, step.finishedAt))
+          return (
+            <div key={step.stepNo} className="rounded-lg border border-line bg-panel px-3 py-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-fg">
+                  {step.stepNo}. {stepLabel(step.stepKey)}
+                </span>
+                <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                  <span className="num text-[11px] text-fg-muted">{duration ?? EMPTY}</span>
+                  <span className={`pill whitespace-nowrap ${statusTone(step.status)}`}>{taskStatusLabel(step.status)}</span>
+                </span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-fg-muted">
+                {step.finishedAt === null ? '进行中' : `完成于 ${formatDateTime(step.finishedAt)}`}
+              </div>
             </div>
-            <div className="mt-1 text-[10px] text-slate-500">
-              {step.finishedAt === null ? '进行中' : `完成于 ${formatDateTime(step.finishedAt)}`}
-            </div>
-            {summary !== '' && <div className="mt-1 break-all text-[10px] text-slate-400">{summary}</div>}
-          </div>
-        )
-      })}
-    </div>
+          )
+        })}
+      </div>
+    </details>
   )
 }
 
@@ -137,16 +151,16 @@ function kindLabel(kind: string): string {
 }
 
 function roleLabel(role: string | null | undefined): string {
-  if (role === 'LEADER') return '主查询'
+  if (role === 'LEADER') return '主任务'
   if (role === 'FOLLOWER') return '复用结果'
-  return role ?? EMPTY
+  if (role === 'NONE' || !role) return '独立执行'
+  return role
 }
 
 export default function TasksPage() {
   const queryClient = useQueryClient()
   // 隐藏标签页不保留任务详情 SSE，恢复可见时按退避策略重新连接
   const visible = useDocumentVisible()
-  const { theme } = useTheme()
   const confirm = useConfirm()
   const toast = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -236,11 +250,13 @@ export default function TasksPage() {
     {
       key: 'task',
       header: '任务',
-      align: 'center',
+      align: 'left',
       render: (task) => (
-        <div className="inline-flex items-center justify-center gap-2 whitespace-nowrap">
-          <span className="pill bg-surface text-fg-muted">{kindLabel(task.kind)}</span>
-          <span className="font-mono text-xs text-fg">{task.id}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="pill shrink-0 bg-surface text-fg-muted">{kindLabel(task.kind)}</span>
+          <span className="truncate text-xs font-medium text-fg" title={`任务编号：${task.id}`}>
+            {task.title || typeLabel(task.type)}
+          </span>
         </div>
       ),
     },
@@ -264,20 +280,38 @@ export default function TasksPage() {
       align: 'center',
       render: (task) => (
         <div className="inline-flex items-center justify-center gap-2 whitespace-nowrap">
-          <div className="h-1.5 w-28 overflow-hidden rounded-full bg-surface">
-            <div className="h-full rounded-full bg-info" style={{ width: `${progressOf(task)}%` }} />
+          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-surface">
+            <div className={`h-full rounded-full ${progressBarClass(task.status)}`} style={{ width: `${progressOf(task)}%` }} />
           </div>
           <span className="num text-[11px] text-fg-muted">
-            {task.progressCurrent}/{task.progressTotal || '—'}
+            {task.status === 'ERROR' && (task.failedCount ?? 0) > 0
+              ? `失败 ${task.failedCount}`
+              : task.status === 'CANCELLED'
+                ? '已取消'
+                : `${task.progressCurrent}/${task.progressTotal || '—'}`}
           </span>
         </div>
       ),
     },
     {
       key: 'points',
-      header: '积分',
+      header: '实扣积分',
       align: 'center',
-      render: (task) => <span className="num text-fg">{task.pointsCharged}</span>,
+      render: (task) => {
+        if (task.aiSource === 'BYOK') {
+          return <span className="whitespace-nowrap text-xs text-fg-muted">自有密钥 (0)</span>
+        }
+        const refunded = task.refundedPoints ?? 0
+        const net = task.netPointsCharged ?? task.pointsCharged
+        if (refunded > 0) {
+          return (
+            <span className="num whitespace-nowrap text-xs text-fg">
+              {net} <span className="text-[10px] text-ok">（已退 {refunded}）</span>
+            </span>
+          )
+        }
+        return <span className="num text-fg">{net}</span>
+      },
     },
     {
       key: 'createdAt',
@@ -289,21 +323,35 @@ export default function TasksPage() {
       key: 'actions',
       header: '操作',
       align: 'center',
-      render: (task) =>
-        ACTIVE.has(task.status) ? (
-          <button
-            type="button"
-            className="rounded-lg border border-danger/35 px-2.5 py-1 text-xs text-danger hover:bg-danger/10"
-            onClick={(event) => {
-              event.stopPropagation()
-              void requestCancel(task.id)
-            }}
-          >
-            取消
-          </button>
-        ) : (
-          <span className="text-xs text-fg-muted">{EMPTY}</span>
-        ),
+      render: (task) => {
+        if (ACTIVE.has(task.status)) {
+          return (
+            <button
+              type="button"
+              className="whitespace-nowrap rounded-lg border border-danger/35 px-2.5 py-1 text-xs text-danger hover:bg-danger/10"
+              onClick={(event) => {
+                event.stopPropagation()
+                void requestCancel(task.id)
+              }}
+            >
+              取消
+            </button>
+          )
+        }
+        const resultLink = taskResultHref(task)
+        if (resultLink !== null) {
+          return (
+            <Link
+              to={resultLink.to}
+              className="whitespace-nowrap text-xs font-medium text-ai hover:underline"
+              onClick={(event) => event.stopPropagation()}
+            >
+              {resultLink.label}
+            </Link>
+          )
+        }
+        return <span className="whitespace-nowrap text-xs text-fg-muted">详情</span>
+      },
     },
   ]
 
@@ -389,11 +437,16 @@ export default function TasksPage() {
     <div className="space-y-6">
       <PageHeader
         title="任务中心"
-        subtitle="统一查看批量任务与单次后台任务：筛选、分页、步骤时间线、令牌与耗时、积分退款状态。"
+        subtitle="统一查看估值、研报与后台任务进度、结果直达链接与实扣/退款明细。"
         meta={tasksQuery.isFetching ? '刷新中…' : `共 ${total} 条任务`}
+        actions={
+          <Link to="/settings#points-ledger" className="btn-ghost whitespace-nowrap text-xs">
+            积分流水对账（含问段永平）→
+          </Link>
+        }
       />
 
-      <section className="card overflow-hidden p-0">
+      <section className="card p-4">
         <div className="grid gap-3 md:grid-cols-3">
           <div>
             <label className="label">类型</label>
@@ -448,7 +501,7 @@ export default function TasksPage() {
         </div>
       </section>
 
-      <section className="card overflow-hidden p-0">
+      <section className="card p-4">
         <DataTable
           columns={columns}
           rows={tasks}
@@ -474,7 +527,7 @@ export default function TasksPage() {
 
       <Modal
         open={openId !== null}
-        title={detail === null ? '任务详情' : `${typeLabel(detail.task.type)} · ${detail.task.id}`}
+        title={detail === null ? '任务详情' : (detail.task.title || typeLabel(detail.task.type))}
         onClose={() => setOpenId(null)}
         width="max-w-4xl"
       >
@@ -495,15 +548,16 @@ export default function TasksPage() {
                 {taskStatusLabel(detail.task.status)}
               </span>
               <span>{kindLabel(detail.task.kind)}</span>
-              <span>当前扣费 {detail.task.pointsCharged}</span>
-              {detail.job !== null && (
-                <span className={detail.job.refunded ? 'text-emerald-300' : 'text-slate-500'}>
-                  {detail.job.refunded ? '已退款' : '未退款'}
-                </span>
-              )}
-              {detail.batch !== null && (
-                <span className={refundedPoints > 0 ? 'text-emerald-300' : 'text-slate-500'}>
-                  {refundedPoints > 0 ? `已退款 ${refundedPoints} 分（${refundedItems.length} 个子任务）` : '未退款'}
+              {detail.task.aiSource === 'BYOK' ? (
+                <span>自有密钥（0 积分）</span>
+              ) : (
+                <span>
+                  实扣 {detail.task.netPointsCharged ?? detail.task.pointsCharged} 积分
+                  {(detail.job?.refunded || refundedPoints > 0) && (
+                    <span className="ml-1 text-emerald-300">
+                      （已退 {detail.job?.refunded ? Math.max(1, detail.task.refundedPoints ?? 1) : refundedPoints} 积分）
+                    </span>
+                  )}
                 </span>
               )}
               {active && (
@@ -514,20 +568,20 @@ export default function TasksPage() {
               {detail.job !== null && <span>耗时 {jobDuration ?? EMPTY}</span>}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line/60 bg-ink/40 px-3 py-2 text-[11px] text-slate-500">
-              {traceId !== null && traceId !== '' ? (
-                <TraceChip traceId={traceId} />
-              ) : (
-                <span className="pill bg-surface text-fg-muted">历史任务无追踪编号</span>
-              )}
-              <span>
-                成本：扣费 {detail.task.pointsCharged} 积分
-                {detail.batch !== null && ` · 已退款 ${refundedPoints} 分（${refundedItems.length} 个子任务）`}
-                {detail.batch !== null &&
-                  ` · 令牌合计 ${batchPromptTokens + batchCompletionTokens}（入 ${batchPromptTokens} / 出 ${batchCompletionTokens}）`}
-                {detail.job !== null && ` · 耗时 ${jobDuration ?? EMPTY}`}
-              </span>
-            </div>
+            <details className="rounded-lg border border-line/60 bg-ink/40 px-3 py-2 text-[11px] text-slate-500">
+              <summary className="cursor-pointer select-none hover:text-slate-300">技术详情与编号</summary>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className="font-mono text-fg-muted">任务编号：{detail.task.id}</span>
+                {traceId !== null && traceId !== '' && <TraceChip traceId={traceId} />}
+                <span>
+                  扣费 {detail.task.pointsCharged} 积分
+                  {detail.batch !== null && refundedPoints > 0 && ` · 已退 ${refundedPoints} 分`}
+                  {detail.batch !== null &&
+                    ` · 令牌 ${batchPromptTokens + batchCompletionTokens}（入 ${batchPromptTokens} / 出 ${batchCompletionTokens}）`}
+                  {detail.job !== null && ` · 耗时 ${jobDuration ?? EMPTY}`}
+                </span>
+              </div>
+            </details>
 
             {(detail.job?.errorCode != null || detail.job?.errorMessage != null) && (
               <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
@@ -548,72 +602,66 @@ export default function TasksPage() {
                 </span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-surface">
-                <div className="h-full rounded-full bg-info" style={{ width: `${progressOf(detail.task)}%` }} />
+                <div className={`h-full rounded-full ${progressBarClass(detail.task.status)}`} style={{ width: `${progressOf(detail.task)}%` }} />
               </div>
             </div>
 
             {detail.job !== null && (
-              <div className="space-y-3">
-                <h3 className="text-sm font-bold text-white">步骤时间线</h3>
-                <StepTimeline steps={detail.job.steps} />
-                <div className="text-[11px] text-fg-muted">
-                  令牌：后台任务链路未单独统计令牌消耗（仅批量估值任务记录输入与输出令牌），此处不展示。
-                </div>
-              </div>
+              <StepTimeline steps={detail.job.steps} />
             )}
 
             {detail.batch !== null && (
               <div className="space-y-2">
                 <h3 className="text-sm font-bold text-white">批次子任务</h3>
                 <div className="overflow-x-auto rounded-xl border border-line">
-                  <table className="w-full min-w-[820px] text-center text-xs">
+                  <table className="w-full min-w-[920px] text-center text-xs">
                     <thead className="border-b border-line bg-surface text-[11px] uppercase tracking-wider text-fg-muted">
                       <tr>
-                        <th className="px-3 py-2.5 text-center">标的</th>
-                        <th className="px-3 py-2.5 text-center">状态</th>
-                        <th className="px-3 py-2.5 text-center">角色</th>
-                        <th className="px-3 py-2.5 text-center">模型</th>
-                        <th className="px-3 py-2.5 text-center">令牌(入/出)</th>
-                        <th className="px-3 py-2.5 text-center">耗时</th>
-                        <th className="px-3 py-2.5 text-center">积分</th>
-                        <th className="px-3 py-2.5 text-center">错误原因</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">标的</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">状态</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">角色</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">模型</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">令牌(入/出)</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">耗时</th>
+                        <th className="whitespace-nowrap px-3 py-2.5 text-center">积分</th>
+                        <th className="min-w-[200px] whitespace-nowrap px-3 py-2.5 text-left">错误原因</th>
                       </tr>
                     </thead>
                     <tbody>
                       {detail.batch.items.map((item) => (
                         <tr key={item.subTaskId} className="border-b border-line/60 text-center align-middle">
-                          <td className="px-3 py-2.5 text-center align-middle text-fg">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">
                             {item.stockName}
                             <span className="ml-1 font-mono text-[10px] text-fg-muted">{displayStockCode(item.secid)}</span>
-                            {item.cacheHit && <span className="ml-1 pill bg-surface text-fg-muted">缓存命中</span>}
+                            {item.cacheHit && <span className="ml-1 pill whitespace-nowrap bg-surface text-fg-muted">缓存命中</span>}
                             {item.degraded === true && (
-                              <span className="ml-1 pill bg-warning/15 text-warning">降级</span>
+                              <span className="ml-1 pill whitespace-nowrap bg-warning/15 text-warning">降级</span>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 text-center align-middle">
-                            <span className={`pill ${statusTone(item.status)}`}>{taskStatusLabel(item.status)}</span>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-center align-middle">
+                            <span className={`pill whitespace-nowrap ${statusTone(item.status)}`}>{taskStatusLabel(item.status)}</span>
                           </td>
-                          <td className="px-3 py-2.5 text-center align-middle text-fg-muted">{roleLabel(item.singleflightRole)}</td>
-                          <td className="px-3 py-2.5 text-center align-middle text-fg-muted">{item.modelUsed ?? EMPTY}</td>
-                          <td className="num px-3 py-2.5 text-center align-middle text-fg">{tokenText(item)}</td>
-                          <td className="num px-3 py-2.5 text-center align-middle text-fg">{formatDurationMs(item.latencyMs) ?? EMPTY}</td>
-                          <td className="num px-3 py-2.5 text-center align-middle text-fg">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg-muted">{roleLabel(item.singleflightRole)}</td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg-muted">{item.modelUsed ?? EMPTY}</td>
+                          <td className="num whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">{tokenText(item)}</td>
+                          <td className="num whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">{formatDurationMs(item.latencyMs) ?? EMPTY}</td>
+                          <td className="num whitespace-nowrap px-3 py-2.5 text-center align-middle text-fg">
                             {item.refunded === true ? (
-                              <span className="text-success">已退 {item.unitPoints ?? 0}</span>
+                              <span className="whitespace-nowrap text-success">已退 {item.unitPoints ?? 0}</span>
                             ) : (
                               (item.unitPoints ?? 0)
                             )}
                           </td>
-                          <td className="px-3 py-2.5 text-center align-middle text-danger">
+                          <td className="min-w-[200px] max-w-[300px] px-3 py-2.5 text-left align-middle text-danger">
                             {item.errorCode == null ? (
                               EMPTY
                             ) : (
                               <>
                                 <div>
-                                  {item.errorCode}：{taskErrorLabel(item.errorCode)}
+                                  {taskErrorLabel(item.errorCode)}
                                 </div>
                                 {item.errorMessage != null && (
-                                  <div className="text-[10px] text-red-200/80">{item.errorMessage}</div>
+                                  <div className="mt-0.5 text-[10px] text-danger/80">{item.errorMessage}</div>
                                 )}
                                 {item.evidenceReportJson != null && item.evidenceReportJson !== '' && (
                                   <details className="mt-1 rounded border border-line/60 bg-ink/40 px-2 py-1">
@@ -642,26 +690,33 @@ export default function TasksPage() {
             {report !== null && (
               <div className="space-y-2">
                 <h3 className="text-sm font-bold text-fg">体检报告</h3>
-                <div
-                  className={`${theme === 'dark' ? 'prose prose-invert' : 'prose prose-slate'} max-w-none rounded-xl border border-line bg-surface p-4 text-sm leading-relaxed text-fg`}
-                  dangerouslySetInnerHTML={{ __html: report.sanitizedHtml }}
-                />
+                <div className="rounded-xl border border-line bg-surface p-4 text-sm leading-relaxed text-fg">
+                  <MarkdownView content={normalizeHealthReportMarkdown(report.reportMarkdown || report.sanitizedHtml)} />
+                </div>
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
+              <Link className="btn-ghost whitespace-nowrap" to="/settings#points-ledger" onClick={() => setOpenId(null)}>
+                去积分流水对账
+              </Link>
+              {(() => {
+                const link = taskResultHref(detail.task)
+                return link ? (
+                  <Link className="btn-primary whitespace-nowrap" to={link.to} onClick={() => setOpenId(null)}>
+                    {link.label}
+                  </Link>
+                ) : null
+              })()}
               {active && (
                 <button
-                  className="btn-danger"
+                  className="btn-danger whitespace-nowrap"
                   disabled={cancelMutation.isPending}
                   onClick={() => void requestCancel(detail.task.id)}
                 >
                   {cancelMutation.isPending ? '取消中…' : '取消任务'}
                 </button>
               )}
-              <button className="btn-ghost" onClick={() => setOpenId(null)}>
-                关闭
-              </button>
             </div>
           </div>
         )}

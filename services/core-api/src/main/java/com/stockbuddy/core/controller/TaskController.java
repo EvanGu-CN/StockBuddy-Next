@@ -14,11 +14,17 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/v2/batches")
 public class TaskController {
+
+    private static final Set<String> TERMINAL_STATUSES = Set.of("DONE", "ERROR", "CANCELLED");
 
     private final ValuationService valuationService;
     private final SseProgressBroker sseProgressBroker;
@@ -47,8 +53,24 @@ public class TaskController {
     @GetMapping(value = "/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@PathVariable String id, HttpServletResponse response) {
         Long userId = UserContext.requireUserId();
-        valuationService.assertBatchOwner(userId, id);
+        BatchView batch = valuationService.getBatch(userId, id);
         response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
-        return sseProgressBroker.register(id);
+        response.setHeader("Cache-Control", "no-cache, no-transform");
+        response.setHeader("X-Accel-Buffering", "no");
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("batchId", id);
+        snapshot.put("status", batch.status());
+        if (batch.status() != null && TERMINAL_STATUSES.contains(batch.status())) {
+            SseEmitter emitter = new SseEmitter(5_000L);
+            try {
+                emitter.send(SseEmitter.event().name("batch-status")
+                        .data(snapshot, MediaType.APPLICATION_JSON));
+            } catch (IOException ignored) {
+                // client disconnected early
+            }
+            emitter.complete();
+            return emitter;
+        }
+        return sseProgressBroker.register(id, snapshot);
     }
 }

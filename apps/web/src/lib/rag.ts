@@ -15,10 +15,10 @@ export const FRESHNESS_CLASS: Record<RagFreshness, string> = {
 }
 
 export const RAG_CHANNEL_LABEL: Record<string, string> = {
-  dense: '向量',
-  sparse: 'BM25',
-  fused: '融合',
-  reranked: '重排',
+  dense: '语义检索',
+  sparse: '关键词检索',
+  fused: '综合排序',
+  reranked: '精选排序',
 }
 
 export function rerankReasonsText(reasons: string[]): string {

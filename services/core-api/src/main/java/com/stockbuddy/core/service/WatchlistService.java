@@ -322,7 +322,7 @@ public class WatchlistService {
         validateSidePrices(buyCount, buy, true, "买入");
         validateSidePrices(sellCount, sell, false, "卖出");
         if (buy.get(0) != null && sell.get(0) != null && buy.get(0).compareTo(sell.get(0)) >= 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "最低买入价必须小于最低卖出价");
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "买1价必须小于卖1价");
         }
     }
 
@@ -342,11 +342,10 @@ public class WatchlistService {
             if (prev != null) {
                 boolean orderOk = decreasing ? prev.compareTo(curr) > 0 : prev.compareTo(curr) < 0;
                 if (!orderOk) {
-                    String prefix = decreasing ? "buy_" : "sell_";
-                    String op = decreasing ? " > " : " < ";
-                    String rule = decreasing ? "递减" : "递增";
-                    throw new BusinessException(ErrorCode.VALIDATION_ERROR,
-                            sideLabel + "价必须严格" + rule + ": " + prefix + i + op + prefix + (i + 1));
+                    String msg = decreasing
+                            ? "买" + i + "价必须高于买" + (i + 1) + "价"
+                            : "卖" + i + "价必须低于卖" + (i + 1) + "价";
+                    throw new BusinessException(ErrorCode.VALIDATION_ERROR, msg);
                 }
             }
             prev = curr;

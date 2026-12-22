@@ -273,8 +273,10 @@ async def lifespan(app: FastAPI):
             from evidence.providers import (AnnouncementEvidenceProvider,
                                             DividendEvidenceProvider,
                                             FundamentalEvidenceProvider,
+                                            FxEvidenceProvider,
                                             QuoteEvidenceProvider,
-                                            RagEvidenceProvider, TavilySearchProvider)
+                                            RagEvidenceProvider, TavilySearchProvider,
+                                            ValuationHistoryEvidenceProvider)
             from evidence.tool_loop import EvidenceToolLoop
             from evidence.tools import EvidenceToolbox
             from valuation.runner import TwoStageValuationRunner
@@ -291,8 +293,11 @@ async def lifespan(app: FastAPI):
             )
             evidence_pipeline = EvidencePipeline([
                 RagEvidenceProvider(app.state.rag_retriever),
-                FundamentalEvidenceProvider(app.state.fundamental_provider),
+                FundamentalEvidenceProvider(app.state.fundamental_provider, limit=8),
                 QuoteEvidenceProvider(app.state.quote_aggregator),
+                ValuationHistoryEvidenceProvider(app.state.valuation_history_provider, years=5),
+                DividendEvidenceProvider(limit=8),
+                FxEvidenceProvider(app.state.fx_provider),
                 AnnouncementEvidenceProvider(),
                 tavily_provider,
             ])
@@ -307,6 +312,7 @@ async def lifespan(app: FastAPI):
                 valuation_history_provider=app.state.valuation_history_provider,
                 announcement_provider=AnnouncementEvidenceProvider(limit=10),
                 dividend_provider=DividendEvidenceProvider(limit=8),
+                fx_provider=app.state.fx_provider,
             )
             evidence_tool_loop = EvidenceToolLoop(
                 evidence_toolbox,
@@ -322,7 +328,8 @@ async def lifespan(app: FastAPI):
                 tool_loop=evidence_tool_loop.gather,
                 engine_version=settings.engine_version,
                 stage1_max_tokens=settings.llm_valuation_stage1_max_tokens,
-                stage2_max_tokens=settings.llm_valuation_stage2_max_tokens)
+                stage2_max_tokens=settings.llm_valuation_stage2_max_tokens,
+                stage1_thinking=settings.llm_valuation_stage1_thinking)
             app.state.evidence_pipeline = evidence_pipeline
             app.state.evidence_tool_loop = evidence_tool_loop
             announcement_provider = AnnouncementEvidenceProvider()

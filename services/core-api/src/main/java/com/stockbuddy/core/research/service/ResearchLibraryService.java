@@ -19,8 +19,12 @@ import com.stockbuddy.core.research.domain.ResearchLibraryItem;
 import com.stockbuddy.core.research.domain.ResearchReportDetail;
 import com.stockbuddy.core.research.domain.RevisionView;
 import com.stockbuddy.core.research.domain.ValuationLibraryDetail;
+import com.stockbuddy.core.domain.engine.ReferenceLadderEngine;
 import com.stockbuddy.core.service.HtmlSanitizerService;
+import com.stockbuddy.core.service.ReferenceLadderService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -55,6 +59,8 @@ public class ResearchLibraryService {
     private final AiValuationMapper valuationMapper;
     private final HtmlSanitizerService sanitizer;
     private final ObjectMapper objectMapper;
+    @Nullable
+    private final ReferenceLadderService referenceLadderService;
 
     @Value("${stockbuddy.valuation.engine-version:v2.0.0}")
     private String engineVersion;
@@ -65,12 +71,24 @@ public class ResearchLibraryService {
                                   AiValuationMapper valuationMapper,
                                   HtmlSanitizerService sanitizer,
                                   ObjectMapper objectMapper) {
+        this(reportMapper, revisionMapper, linkMapper, valuationMapper, sanitizer, objectMapper, null);
+    }
+
+    @Autowired
+    public ResearchLibraryService(ResearchReportMapper reportMapper,
+                                  ResearchReportRevisionMapper revisionMapper,
+                                  ResearchReportLinkMapper linkMapper,
+                                  AiValuationMapper valuationMapper,
+                                  HtmlSanitizerService sanitizer,
+                                  ObjectMapper objectMapper,
+                                  @Nullable ReferenceLadderService referenceLadderService) {
         this.reportMapper = reportMapper;
         this.revisionMapper = revisionMapper;
         this.linkMapper = linkMapper;
         this.valuationMapper = valuationMapper;
         this.sanitizer = sanitizer;
         this.objectMapper = objectMapper;
+        this.referenceLadderService = referenceLadderService;
     }
 
     public List<ResearchLibraryItem> list(Long userId, String sourceType, String market, String secid,
@@ -251,18 +269,34 @@ public class ResearchLibraryService {
     }
 
     private ValuationLibraryDetail toValuationDetail(AiValuation valuation) {
+        List<java.math.BigDecimal> referenceBuy = List.of();
+        List<java.math.BigDecimal> referenceSell = List.of();
+        String tickRule = null;
+        if (referenceLadderService != null) {
+            try {
+                ReferenceLadderEngine.LadderResult ladder = referenceLadderService.fromValuation(valuation, null);
+                if (ladder != null && ladder.derivable()) {
+                    tickRule = ladder.tickRule();
+                    referenceBuy = ladder.buyPrices() == null ? List.of() : ladder.buyPrices();
+                    referenceSell = ladder.sellPrices() == null ? List.of() : ladder.sellPrices();
+                }
+            } catch (RuntimeException ignored) {
+                // Keep valuation detail readable even if ladder derivation cannot run
+            }
+        }
         return new ValuationLibraryDetail(valuation.getId(), valuation.getMarket(), valuation.getSecid(),
                 valuation.getStockName(), valuation.getCurrency(), valuation.getWeightedValue(),
                 valuation.getUncertainty(), valuation.getStructureStatus(), valuation.getScenariosJson(),
                 valuation.getCitationsJson(), valuation.getFullReportMd(), valuation.getSanitizedHtml(),
                 valuation.getValuationMode(), valuation.getDataAsOf(), valuation.getEngineVersion(),
-                valuation.getWatchlistStockId(), valuation.getBatchId(), valuation.getCreatedAt());
+                valuation.getWatchlistStockId(), valuation.getBatchId(), valuation.getCreatedAt(),
+                referenceBuy, referenceSell, tickRule);
     }
 
     private String renderValuationMarkdown(AiValuation valuation) {
         StringBuilder md = new StringBuilder();
         md.append("# ").append(cell(valuation.getStockName())).append(" AI 估值报告\n\n");
-        md.append("> 成果库只读视图：直接读取 ai_valuations，不复制到研报表，因此没有版本历史。\n\n");
+        md.append("> 本报告由 AI 估值结果生成，支持随时导出与回溯。\n\n");
         md.append("- 标的：").append(valuation.getMarket()).append(' ').append(valuation.getSecid()).append('\n');
         md.append("- 币种：").append(orDash(valuation.getCurrency())).append('\n');
         md.append("- 模式：").append(modeLabel(valuation.getValuationMode())).append('\n');
@@ -508,20 +542,34 @@ public class ResearchLibraryService {
 
     private ResearchLibraryItem toItem(ResearchReport report) {
         int revisionCount = revisionMapper.maxRevisionNo(report.getId());
+        String fallbackMarket = "A_SHARE".equals(report.getMarket()) ? "A股 " : "港股 ";
+        String secid = report.getSecid() == null ? "" : report.getSecid();
+        int dot = secid.indexOf('.');
+        String displayCode = dot >= 0 ? secid.substring(dot + 1) : secid;
         return new ResearchLibraryItem("R:" + report.getId(), report.getId(), null,
                 report.getSourceType() == null ? "DEEP_RESEARCH" : report.getSourceType(),
                 report.getTitle() == null || report.getTitle().isBlank()
-                        ? report.getMarket() + " " + report.getSecid() + " 投研报告" : report.getTitle(),
+                        ? fallbackMarket + displayCode + " 投研报告" : report.getTitle(),
                 report.getSummary(), report.getMarket(), report.getSecid(),
                 report.getStatus() == null ? "ACTIVE" : report.getStatus(),
                 revisionCount == 0 ? null : revisionCount, revisionCount, false, report.getCreatedAt());
     }
 
     private ResearchLibraryItem toValuationItem(AiValuation valuation) {
-        String summary = valuation.getWeightedValue() == null
-                ? null
-                : "加权现值 " + valuation.getWeightedValue().toPlainString() + " "
-                + valuation.getCurrency();
+        String summary = null;
+        if (valuation.getWeightedValue() != null) {
+            java.math.BigDecimal val = valuation.getWeightedValue();
+            int digits = "HKD".equalsIgnoreCase(valuation.getCurrency())
+                    && val.abs().compareTo(java.math.BigDecimal.ONE) < 0 ? 3 : 2;
+            String pattern = digits == 3 ? "#,##0.000" : "#,##0.00";
+            String formatted = new java.text.DecimalFormat(pattern).format(val.abs());
+            String symbol = "CNY".equalsIgnoreCase(valuation.getCurrency()) ? "¥"
+                    : "HKD".equalsIgnoreCase(valuation.getCurrency()) ? "HK$"
+                    : "USD".equalsIgnoreCase(valuation.getCurrency()) ? "$"
+                    : orDash(valuation.getCurrency()) + " ";
+            String sign = val.signum() < 0 ? "-" : "";
+            summary = "加权现值 " + sign + symbol + formatted;
+        }
         return new ResearchLibraryItem("V:" + valuation.getId(), null, valuation.getId(), "VALUATION",
                 valuation.getStockName() + " AI 估值报告", summary, valuation.getMarket(),
                 valuation.getSecid(), "ACTIVE", null, null, true, valuation.getCreatedAt());

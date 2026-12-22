@@ -11,8 +11,8 @@ from typing import Any, Iterable, Sequence
 from evidence.bundle import (TRUST_EXTERNAL, EvidenceBundle, EvidenceItem,
                              dedupe_url, ordered_items)
 
-DEFAULT_MAX_ITEMS = 12
-DEFAULT_MAX_CHARS = 12000
+DEFAULT_MAX_ITEMS = 14
+DEFAULT_MAX_CHARS = 18000
 DEFAULT_MAX_WEB_ITEMS = 8
 
 

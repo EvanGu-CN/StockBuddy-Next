@@ -32,7 +32,7 @@ function BootSkeleton() {
           aria-hidden="true"
           className="h-3 w-3 animate-spin rounded-full border-2 border-slate-600 border-t-brand"
         />
-        正在恢复登录态（本地 token + HttpOnly Cookie）…
+        正在恢复登录状态…
       </div>
       <PageSkeleton />
     </div>
@@ -77,7 +77,7 @@ function Protected() {
     )
   }
   if (!user) {
-    return <Navigate to="/login" replace state={{ expired: sessionExpired }} />
+    return <Navigate to="/login" replace state={sessionExpired ? { expired: true } : undefined} />
   }
   return <Layout />
 }

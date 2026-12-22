@@ -695,11 +695,22 @@ class MultiAgentResearchRunner:
             lines.append("- 本次没有可引用的证据块")
             return "\n".join(lines)
         lines.append(f"- 本次共引用 {len(uids)} 条证据块（阅读页「来源」段可逐条点开）：")
+        source_labels = {
+            "FUNDAMENTALS": "财报数据",
+            "EXTERNAL_WEB": "联网资料",
+            "RAG": "内部资料",
+            "QUOTE": "实时行情",
+            "VALUATION_HISTORY": "历史估值",
+            "DIVIDEND": "分红记录",
+            "FX": "参考汇率",
+            "ANNOUNCEMENT": "公告",
+        }
         for uid in uids:
             item = ledger.get(uid)
             if item is None:
                 continue
-            lines.append(f"- [{uid}]（{item.source_type}，{item.as_of or '日期未标注'}）")
+            label = source_labels.get(str(item.source_type or "").upper(), "资料")
+            lines.append(f"- [{uid}]（{label}，{item.as_of or '日期未标注'}）")
         return "\n".join(lines)
 
     def _deadline_ms(self, task: dict[str, Any]) -> int:

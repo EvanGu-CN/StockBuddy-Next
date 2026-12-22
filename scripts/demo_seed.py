@@ -443,11 +443,11 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
                 ),
             )
 
-            # 3) Failed (EVIDENCE_INSUFFICIENT) batch + item + evidence attribution + idempotent refund
+            # 3) Failed (EVIDENCE_INSUFFICIENT) batch + item + evidence attribution + refund
             cur.execute(
                 "INSERT INTO ai_batches (batch_id, user_id, batch_type, status, ai_source, total_count, "
                 "success_count, failed_count, points_charged, valuation_mode, trace_id, created_at, finished_at) "
-                "VALUES (%s,%s,'VALUATION','DONE','SITE',1,0,1,1,'COMPREHENSIVE',%s,%s,%s)",
+                "VALUES (%s,%s,'VALUATION','ERROR','SITE',1,0,1,1,'COMPREHENSIVE',%s,%s,%s)",
                 (batch_fail, demo_uid, trace_fail, t_fail, t_fail),
             )
             refusal_report = {
@@ -480,12 +480,37 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
                 ),
             )
             fail_item_id = cur.lastrowid
+            t_grant = t_comp - timedelta(hours=2)
+            t_charge = t_fail - timedelta(minutes=1)
+            today_str = now.date().isoformat()
             cur.execute("SELECT balance FROM ai_point_accounts WHERE user_id = %s", (demo_uid,))
             bal_row = cur.fetchone()
-            curr_bal = int(bal_row[0]) if bal_row else 200
+            if not bal_row:
+                cur.execute(
+                    "INSERT INTO ai_point_accounts (user_id, balance, period_start) VALUES (%s, 200, %s)",
+                    (demo_uid, today_str),
+                )
+                curr_bal = 200
+            else:
+                curr_bal = int(bal_row[0])
+            cur.execute(
+                "SELECT COUNT(*) FROM ai_point_ledger WHERE user_id = %s AND action = 'WEEKLY_GRANT'",
+                (demo_uid,),
+            )
+            if int(cur.fetchone()[0] or 0) == 0:
+                cur.execute(
+                    "INSERT INTO ai_point_ledger (user_id, change_points, balance_after, action, ref_id, idempotency_key, detail, created_at) "
+                    "VALUES (%s,200,200,'WEEKLY_GRANT',NULL,%s,'首次开通 7 天积分周期',%s)",
+                    (demo_uid, f"weekly:{demo_uid}:{today_str}", t_grant),
+                )
             cur.execute(
                 "INSERT INTO ai_point_ledger (user_id, change_points, balance_after, action, ref_id, idempotency_key, detail, created_at) "
-                "VALUES (%s,1,%s,'ITEM_REFUND',%s,%s,'【示例数据】证据不足拒答自动幂等退款',%s)",
+                "VALUES (%s,-1,%s,'BATCH_CHARGE',%s,%s,'【示例数据】招商银行 AI 估值扣费 1 积分',%s)",
+                (demo_uid, max(curr_bal - 1, 0), batch_fail, f"charge:demo:refusal:{demo_uid}", t_charge),
+            )
+            cur.execute(
+                "INSERT INTO ai_point_ledger (user_id, change_points, balance_after, action, ref_id, idempotency_key, detail, created_at) "
+                "VALUES (%s,1,%s,'ITEM_REFUND',%s,%s,'【示例数据】证据不足自动退回 1 积分',%s)",
                 (demo_uid, curr_bal, str(fail_item_id), f"refund:demo:refusal:{demo_uid}", t_fail),
             )
 
@@ -644,7 +669,7 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
             ma_rev = cur.lastrowid
             cur.execute("UPDATE research_reports SET current_revision_id = %s WHERE id = %s", (ma_rev, rep2_id))
 
-            # 5) Two unread alerts (PRICE + NEAR_PRICE)
+            # 5) Two example alerts (static walkthrough samples, marked 【示例】)
             cur.execute(
                 "INSERT INTO alerts (user_id, stock_id, stock_name, market, secid, category, severity, event_key, "
                 "title, summary, target_url, trigger_value, current_value, read_at, created_at) "
@@ -653,7 +678,7 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
                     demo_uid, pingan_stock_id,
                     f"demo:price:{demo_uid}:1.601318",
                     "【示例】中国平安触发买1档位 (CNY 55.00)",
-                    "现价接近或落入设定买1区间，请注意复核基本面与持仓仓位。",
+                    "静态示例记录（不代表当前实时报价）：演示价格触及买1档位后的提醒样式。",
                     f"/watchlist?stockId={pingan_stock_id or ''}",
                     t_comp,
                 ),
@@ -661,14 +686,14 @@ def seed_synthesized_records(conn: pymysql.Connection, demo_uid: int, pingan_sto
             cur.execute(
                 "INSERT INTO alerts (user_id, stock_id, stock_name, market, secid, category, severity, event_key, "
                 "title, summary, target_url, trigger_value, current_value, read_at, created_at) "
-                "VALUES (%s,%s,'腾讯控股','HK_STOCK','116.00700','NEAR_PRICE','INFO',%s,%s,%s,%s,380.000,388.200,NULL,%s)",
+                "VALUES (%s,%s,'腾讯控股','HK_STOCK','116.00700','NEAR_PRICE','INFO',%s,%s,%s,%s,380.000,388.200,%s,%s)",
                 (
                     demo_uid, tencent_stock_id,
                     f"demo:near:{demo_uid}:116.00700",
                     "【示例】腾讯控股接近买1预警 (HKD 380.00)",
-                    "距离买1设定档位不足 3%，可进入公司抽屉查看最新研报。",
+                    "历史示例记录（已读）：演示接近档位预警样式，实时触发请以自选列表为准。",
                     f"/watchlist?stockId={tencent_stock_id or ''}",
-                    t_fail,
+                    t_fail, t_fail,
                 ),
             )
     conn.commit()

@@ -32,7 +32,7 @@ class FlywayMigrationTest {
                 .load()
                 .migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(25);
+        assertThat(result.migrationsExecuted).isEqualTo(26);
 
         Set<String> tables = new HashSet<>();
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
@@ -273,6 +273,51 @@ class FlywayMigrationTest {
                 assertThat(rs.next()).isTrue();
                 assertThat(rs.getInt(1)).isEqualTo(1);
             }
+        }
+    }
+
+    @Test
+    void hkEastmoneyFundamentalCurrencyIsRepairedToCny() throws Exception {
+        String url = "jdbc:h2:mem:flyway_v24_hk_currency;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                .target(MigrationVersion.fromVersion("23"))
+                .load()
+                .migrate();
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO fundamental_snapshots"
+                    + " (market, secid, report_date, report_type, currency, source, fetched_at)"
+                    + " VALUES ('HK_STOCK', '116.00700', '2026-09-30', 'Q3', 'HKD', 'EASTMONEY', NOW())");
+            statement.execute("INSERT INTO fundamental_snapshots"
+                    + " (market, secid, report_date, report_type, currency, source, fetched_at)"
+                    + " VALUES ('HK_STOCK', '116.00388', '2026-09-30', 'Q3', 'HKD', 'CUSTOM', NOW())");
+            statement.execute("INSERT INTO fundamental_snapshots"
+                    + " (market, secid, report_date, report_type, currency, source, fetched_at)"
+                    + " VALUES ('A_SHARE', '1.601318', '2026-09-30', 'Q3', 'CNY', 'EASTMONEY', NOW())");
+        }
+
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                .load()
+                .migrate();
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT secid, source, currency FROM fundamental_snapshots ORDER BY secid")) {
+            java.util.Map<String, String> currencies = new java.util.HashMap<>();
+            while (rs.next()) {
+                currencies.put(rs.getString("secid") + ":" + rs.getString("source"), rs.getString("currency"));
+            }
+            assertThat(currencies)
+                    .containsEntry("116.00700:EASTMONEY", "CNY")
+                    .containsEntry("116.00388:CUSTOM", "HKD")
+                    .containsEntry("1.601318:EASTMONEY", "CNY");
         }
     }
 }

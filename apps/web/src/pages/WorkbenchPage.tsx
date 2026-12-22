@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
-import { useDefaultAiSource } from '../api/hooks'
 import type { AlertItem, ResearchLibraryItem, TaskCenterItem } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
 import EmptyState from '../components/EmptyState'
@@ -12,19 +11,14 @@ import PageHeader from '../components/PageHeader'
 import Skeleton from '../components/Skeleton'
 import { useToast } from '../components/Toast'
 import { errorText } from '../lib/errors'
-import { formatDateTime, formatMoney, formatNumber, formatPct } from '../lib/format'
-import { RESEARCH_SOURCE_LABELS } from '../lib/research'
+import { formatDateTime, formatMoney, formatNumber, formatPct, trendClass } from '../lib/format'
+import { formatResearchTitle, RESEARCH_SOURCE_LABELS } from '../lib/research'
+import { ExampleBadge } from '../components/StatusPill'
+import { stripExamplePrefix } from '../lib/demo'
 import { displayStockCode } from '../lib/stockCode'
 import { countWatchlistSignals, type WatchlistSignal } from '../lib/signals'
 import { ACTIVE_TASK_STATUSES, taskStatusLabel, taskStatusTone, taskTypeLabel } from '../lib/tasks'
 import { useDocumentVisible } from '../lib/visibility'
-
-interface HeroEntry {
-  to: string
-  label: string
-  hint: string
-  badge: string
-}
 
 const CURRENCY_LABELS: Record<string, string> = {
   CNY: 'A 股人民币账户',
@@ -96,7 +90,6 @@ export default function WorkbenchPage() {
   const queryClient = useQueryClient()
   const visible = useDocumentVisible()
   const toast = useToast()
-  const defaultAiSource = useDefaultAiSource()
   const [error, setError] = useState<string | null>(null)
   const [checklistOverride, setChecklistOverride] = useState<boolean | null>(null)
 
@@ -168,6 +161,13 @@ export default function WorkbenchPage() {
   }, [activeIds, queryClient, visible])
 
   const stocks = stocksQuery.data ?? []
+  const stockNameByKey = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const s of stocks) {
+      map.set(`${s.market}:${s.secid}`, s.name)
+    }
+    return map
+  }, [stocks])
   const signals = useMemo(() => countWatchlistSignals(stocks), [stocks])
   const triggeredTotal = signals.buyHit + signals.sellHit
 
@@ -226,34 +226,33 @@ export default function WorkbenchPage() {
     },
   ]
   const completed = steps.filter((step) => step.done).length
-  const checklistOpen = checklistOverride ?? completed < steps.length
+  const completedAll = completed >= steps.length
+  const checklistOpen = checklistOverride ?? !completedAll
 
-  const heroEntries: HeroEntry[] = [
-    {
-      to: '/valuation',
-      label: '发起 AI 估值',
-      hint: '选股 → 并行/工具取证 → 三情景与只读参考档位',
-      badge: defaultAiSource === 'BYOK' ? '免扣积分' : '实时算分',
-    },
-    {
-      to: '/research',
-      label: '多角色深度研报',
-      hint: '财务 · 风险 · 估值并行取证 + 仲裁校验引用',
-      badge: '证据溯源',
-    },
-    {
-      to: '/research/ask',
-      label: '问段永平',
-      hint: '绑定自选公司即时提问，回答附可点击原文切片',
-      badge: '流式对话',
-    },
-    {
-      to: '/research?tab=discovery',
-      label: '主题发现机会',
-      hint: '输入主题或产业链方向，筛选可追踪的 A/H 候选',
-      badge: '候选筛选',
-    },
-  ]
+  const triggeredStocks = useMemo(() => {
+    const priority = (zone: string | undefined, distancePct: number | null | undefined) => {
+      if (zone === 'BUY_TRIGGERED') return 0
+      if (zone === 'SELL_TRIGGERED') return 1
+      if (zone === 'WAITING' && distancePct != null && Math.abs(distancePct) <= 5) return 2
+      return 3
+    }
+    return [...stocks]
+      .filter((s) => priority(s.decision?.zone, s.decision?.distancePct) <= 2)
+      .sort((a, b) => {
+        const pa = priority(a.decision?.zone, a.decision?.distancePct)
+        const pb = priority(b.decision?.zone, b.decision?.distancePct)
+        if (pa !== pb) return pa - pb
+        return Math.abs(a.decision?.distancePct ?? 999) - Math.abs(b.decision?.distancePct ?? 999)
+      })
+  }, [stocks])
+
+  const sortedAlerts = useMemo(() => {
+    return [...unreadAlerts].sort((a, b) => {
+      const ae = stripExamplePrefix(a.title).isExample ? 1 : 0
+      const be = stripExamplePrefix(b.title).isExample ? 1 : 0
+      return ae - be
+    })
+  }, [unreadAlerts])
 
   const signalCards: {
     code: WatchlistSignal
@@ -329,7 +328,7 @@ export default function WorkbenchPage() {
   }
 
   return (
-    <div className="min-w-0 space-y-6 overflow-x-hidden">
+    <div className="min-w-0 space-y-5 overflow-x-hidden">
       <PageHeader
         title={`${greeting()}，${user?.username ?? ''}`}
         subtitle={
@@ -346,82 +345,192 @@ export default function WorkbenchPage() {
             <span className="num font-semibold text-fg">{unreadCount}</span>。
           </span>
         }
-      />
-
-      {/* 暖色 AI 投研主视觉区 */}
-      <section className="sb-hero grid items-center gap-6 p-5 lg:grid-cols-2 lg:p-6">
-        <div className="space-y-3">
-          <span className="inline-flex items-center rounded-full border border-ai-border bg-panel px-2.5 py-0.5 text-xs font-semibold text-ai">
-            AI 投研工作台 · 证据可追溯
-          </span>
-          <h2 className="text-xl font-bold leading-snug text-fg lg:text-2xl">
-            两阶段确定性估值 × 多 Agent 研报
-          </h2>
-          <p className="max-w-md text-xs leading-relaxed text-fg-muted">
-            所有 AI 结论严格基于财报、公告与联网检索证据，并由服务端精确复算验证；参考档位始终只读，不会自动改写您的自选执行计划。
-          </p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <Link to="/valuation" className="btn-primary">
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to="/valuation" className="btn-primary whitespace-nowrap text-xs">
               发起 AI 估值
             </Link>
-            <Link to="/research/library" className="btn-ghost">
-              查看成果库 ({library.length})
+            <Link to="/research" className="btn-ghost whitespace-nowrap text-xs">
+              深度研报
+            </Link>
+            <Link to="/research/ask" className="btn-ghost whitespace-nowrap text-xs">
+              问段永平
+            </Link>
+            <Link to="/portfolio" className="btn-ghost whitespace-nowrap text-xs">
+              记一笔交易
             </Link>
           </div>
-        </div>
+        }
+      />
 
-        <div className="divide-y divide-line rounded-card border border-line bg-panel p-2 shadow-card">
-          {heroEntries.map((entry) => (
-            <Link
-              key={entry.to}
-              to={entry.to}
-              className="flex items-center justify-between gap-3 rounded-lg p-3 transition hover:bg-surface"
-            >
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-fg">{entry.label}</div>
-                <div className="mt-0.5 truncate text-xs text-fg-muted">{entry.hint}</div>
-              </div>
-              <span className="shrink-0 rounded bg-ai-bg px-2 py-0.5 text-xs font-medium text-ai">
-                {entry.badge}
-              </span>
+      {/* 首屏核心区：触发标的清单 + 信号快筛 + 双币种持仓 */}
+      <div className="grid min-w-0 gap-5 xl:grid-cols-3">
+        <section className="card min-w-0 space-y-3 xl:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-fg">今日触发与关注标的</h2>
+              <p className="text-xs text-fg-muted">
+                按触及买档、触及卖档与接近触发（≤5%）自动排序，点击直达对应计划或估值。
+              </p>
+            </div>
+            <Link to="/watchlist" className="text-xs font-medium text-ai hover:underline">
+              全部自选 →
             </Link>
-          ))}
-        </div>
-      </section>
+          </div>
 
-      {/* 4 格可点击自选决策信号 */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-fg">自选执行信号</h2>
-          <Link to="/watchlist" className="text-xs font-medium text-ai hover:underline">
-            进入自选与计划 →
-          </Link>
-        </div>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {signalCards.map((card) => (
-            <button
-              key={card.code}
-              type="button"
-              onClick={() => navigate(`/watchlist?signal=${card.code}`)}
-              className="card p-4 text-left transition hover:border-ai/40 hover:bg-surface/60"
-            >
-              <div className="flex items-center justify-between text-xs text-fg-muted">
-                <span>{card.label}</span>
-                <span aria-hidden="true">→</span>
-              </div>
-              <div className="mt-1.5 flex items-baseline gap-1.5">
-                <span className={`num text-2xl font-bold ${card.toneClass}`}>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {signalCards.map((card) => (
+              <button
+                key={card.code}
+                type="button"
+                onClick={() => navigate(`/watchlist?signal=${card.code}`)}
+                className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-left transition hover:border-ai/40"
+              >
+                <span className="text-xs text-fg-muted">{card.label}</span>
+                <span className={`num text-sm font-bold ${card.toneClass}`}>
                   {stocksQuery.isLoading ? '—' : card.count}
                 </span>
-                <span className="text-xs text-fg-muted">只</span>
-              </div>
-              <div className="mt-1 text-xs text-fg-muted">{card.hint}</div>
-            </button>
-          ))}
-        </div>
-      </section>
+              </button>
+            ))}
+          </div>
 
-      <OnboardingTip />
+          {stocksQuery.isLoading && <ListSkeleton rows={3} />}
+          {stocksQuery.isError && (
+            <ErrorState error={stocksQuery.error} compact onRetry={() => void stocksQuery.refetch()} title="自选信号读取失败" />
+          )}
+          {!stocksQuery.isLoading && !stocksQuery.isError && triggeredStocks.length === 0 && (
+            <div className="rounded-xl border border-dashed border-line bg-surface/50 px-4 py-6 text-center text-xs text-fg-muted">
+              今日暂无触及或接近买卖档的标的，继续保持纪律观察。
+            </div>
+          )}
+          {!stocksQuery.isLoading && !stocksQuery.isError && triggeredStocks.length > 0 && (
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-line bg-surface text-[11px] text-fg-muted">
+                  <tr>
+                    <th className="px-3 py-2">标的</th>
+                    <th className="px-3 py-2 text-right">现价</th>
+                    <th className="px-3 py-2">信号与目标档位</th>
+                    <th className="px-3 py-2 text-right">距目标</th>
+                    <th className="px-3 py-2 text-right">快捷操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/60">
+                  {triggeredStocks.slice(0, 6).map((stock) => {
+                    const isBuy = stock.decision?.zone === 'BUY_TRIGGERED'
+                    const isSell = stock.decision?.zone === 'SELL_TRIGGERED'
+                    const tone = isBuy ? 'bg-down/15 text-down' : isSell ? 'bg-up/15 text-up' : 'bg-warning/15 text-warning'
+                    return (
+                      <tr key={stock.id} className="hover:bg-surface/50">
+                        <td className="px-3 py-2.5">
+                          <Link to={`/watchlist?stockId=${stock.id}`} className="font-semibold text-fg hover:text-ai">
+                            {stock.name}
+                          </Link>
+                          <div className="num text-[11px] text-fg-muted">
+                            {stock.market === 'A_SHARE' ? 'A股' : '港股'} · {displayStockCode(stock.secid)}
+                          </div>
+                        </td>
+                        <td className="num px-3 py-2.5 text-right font-semibold text-fg whitespace-nowrap">
+                          {stock.quote?.last != null ? formatMoney(stock.quote.last, stock.currency) : '—'}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className={`pill ${tone}`}>{stock.decision?.label ?? '观察中'}</span>
+                          {stock.decision?.nextPrice != null && (
+                            <span className="num ml-1.5 text-[11px] text-fg-muted">
+                              {stock.decision.nextType === 'buy' ? `买${stock.decision.nextTier ?? ''}` : `卖${stock.decision.nextTier ?? ''}`}{' '}
+                              {formatNumber(stock.decision.nextPrice, 2)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="num px-3 py-2.5 text-right text-fg-muted whitespace-nowrap">
+                          {stock.decision?.distancePct != null ? `${stock.decision.distancePct > 0 ? '+' : ''}${stock.decision.distancePct.toFixed(2)}%` : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <Link to={`/watchlist?stockId=${stock.id}`} className="font-medium text-ai hover:underline">
+                              看计划
+                            </Link>
+                            <Link to={`/valuation?stocks=${stock.id}`} className="text-fg-muted hover:text-fg hover:underline">
+                              估值
+                            </Link>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="card min-w-0">
+          <SectionHeader title="双币种持仓概览" to="/portfolio" linkLabel="持仓账本" />
+          {summaryQuery.isLoading && <ListSkeleton rows={2} />}
+          {summaryQuery.isError && (
+            <ErrorState error={summaryQuery.error} compact onRetry={() => void summaryQuery.refetch()} />
+          )}
+          {!summaryQuery.isLoading && !summaryQuery.isError && visibleAccounts.length === 0 && (
+            <EmptyState
+              title="尚未记录持仓或现金"
+              description="录入期初建仓与现金后，这里会按币种展示市值与仓位结构。"
+              action={
+                <Link className="btn-ghost" to="/portfolio">
+                  去记录
+                </Link>
+              }
+              compact
+            />
+          )}
+          <div className="space-y-3">
+            {visibleAccounts.map((account) => {
+              const total = account.totalAssets ?? account.cash + (account.marketValue ?? 0)
+              const mkt = account.marketValue ?? 0
+              const equityPct = total > 0 ? Math.min(100, Math.max(0, Math.round((mkt / total) * 100))) : 0
+              return (
+                <div key={account.currency} className="rounded-lg border border-line bg-surface p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-fg">
+                      {CURRENCY_LABELS[account.currency] ?? account.currency}
+                    </span>
+                    <span className="num text-xs font-bold text-fg">
+                      {account.quoteMissing ? '行情缺失' : formatMoney(account.totalAssets, account.currency)}
+                    </span>
+                  </div>
+                  {!account.quoteMissing && total > 0 && (
+                    <div className="mt-2 space-y-1">
+                      <div className="flex justify-between text-xs text-fg-muted">
+                        <span>股票仓位 {equityPct}%</span>
+                        <span>现金 {100 - equityPct}%</span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-line">
+                        <div className="h-full rounded-full bg-primary" style={{ width: `${equityPct}%` }} />
+                      </div>
+                    </div>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
+                    <span>现金 {formatMoney(account.cash, account.currency)}</span>
+                    <span>
+                      浮盈{' '}
+                      <strong className={`num font-medium ${trendClass(account.unrealizedPnl)}`}>
+                        {formatMoney(account.unrealizedPnl, account.currency)}
+                      </strong>
+                    </span>
+                    <span>
+                      XIRR{' '}
+                      <strong className={`num font-medium ${trendClass(account.xirr)}`}>
+                        {formatPct(account.xirr)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      </div>
+
+      <OnboardingTip completedAll={completedAll} />
 
       {error !== null && (
         <div className="flex items-center justify-between rounded-control border border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger">
@@ -497,7 +606,7 @@ export default function WorkbenchPage() {
             {!libraryQuery.isLoading && !libraryQuery.isError && recentResults.length === 0 && (
               <EmptyState
                 title="还没有成果"
-                description="完成一次估值或研报后会自动归档到这里，估值以只读视图展示。"
+                description="完成一次估值或研报后会自动归档到这里。"
                 action={
                   <Link className="btn-ghost" to="/valuation">
                     去估值
@@ -507,7 +616,14 @@ export default function WorkbenchPage() {
               />
             )}
             <div className="divide-y divide-line">
-              {recentResults.map((item) => (
+              {recentResults.map((item) => {
+                const formatted = formatResearchTitle(
+                  item.title,
+                  item.market,
+                  item.secid,
+                  stockNameByKey.get(`${item.market}:${item.secid}`),
+                )
+                return (
                 <button
                   key={item.id}
                   type="button"
@@ -515,20 +631,23 @@ export default function WorkbenchPage() {
                   onClick={() => openResult(item)}
                 >
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-fg">{item.title}</div>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {formatted.isExample && <ExampleBadge />}
+                      <span className="truncate text-sm font-semibold text-fg">{formatted.text}</span>
+                    </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-fg-muted">
                       <span className="num">
                         {item.market === 'A_SHARE' ? 'A股' : '港股'} · {displayStockCode(item.secid)}
                       </span>
                       <span>{formatDateTime(item.createdAt)}</span>
-                      {item.readOnly && <span>只读估值视图</span>}
                     </div>
                   </div>
                   <span className="pill shrink-0 border border-line bg-surface text-fg-muted">
                     {RESEARCH_SOURCE_LABELS[item.sourceType] ?? item.sourceType}
                   </span>
                 </button>
-              ))}
+                )
+              })}
             </div>
           </section>
         </div>
@@ -562,79 +681,31 @@ export default function WorkbenchPage() {
               <EmptyState title="暂无未读提醒" description="档位触发与财报复核提醒会出现在这里。" compact />
             )}
             <div className="space-y-2">
-              {unreadAlerts.map((alert) => (
-                <button
-                  key={alert.id}
-                  type="button"
-                  className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-left transition hover:border-ai/40"
-                  onClick={() => void openAlert(alert)}
-                >
-                  <div className="truncate text-xs font-semibold text-fg">{alert.title}</div>
-                  <div className="mt-0.5 truncate text-xs text-fg-muted">
-                    {alert.stockName} · {alert.summary ?? '查看详情'}
-                  </div>
-                  <div className="mt-0.5 text-xs text-fg-muted">{formatDateTime(alert.createdAt)}</div>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          <section className="card">
-            <SectionHeader title="双币种持仓摘要" to="/portfolio" linkLabel="持仓账本" />
-            {summaryQuery.isLoading && <ListSkeleton rows={2} />}
-            {summaryQuery.isError && (
-              <ErrorState error={summaryQuery.error} compact onRetry={() => void summaryQuery.refetch()} />
-            )}
-            {!summaryQuery.isLoading && !summaryQuery.isError && visibleAccounts.length === 0 && (
-              <EmptyState
-                title="尚未记录持仓或现金"
-                description="录入期初建仓与现金后，这里会按币种展示市值与仓位结构。"
-                action={
-                  <Link className="btn-ghost" to="/portfolio">
-                    去记录
-                  </Link>
-                }
-                compact
-              />
-            )}
-            <div className="space-y-3">
-              {visibleAccounts.map((account) => {
-                const total = account.totalAssets ?? account.cash + (account.marketValue ?? 0)
-                const mkt = account.marketValue ?? 0
-                const equityPct = total > 0 ? Math.min(100, Math.max(0, Math.round((mkt / total) * 100))) : 0
+              {sortedAlerts.map((alert) => {
+                const titleParts = stripExamplePrefix(alert.title)
                 return (
-                  <div key={account.currency} className="rounded-lg border border-line bg-surface p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-fg">
-                        {CURRENCY_LABELS[account.currency] ?? account.currency}
-                      </span>
-                      <span className="num text-xs font-bold text-fg">
-                        {account.quoteMissing ? '行情缺失' : formatMoney(account.totalAssets, account.currency)}
-                      </span>
+                  <button
+                    key={alert.id}
+                    type="button"
+                    className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-left transition hover:border-ai/40"
+                    onClick={() => void openAlert(alert)}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      {titleParts.isExample && <ExampleBadge />}
+                      <span className="truncate text-xs font-semibold text-fg">{titleParts.text}</span>
                     </div>
-                    {!account.quoteMissing && total > 0 && (
-                      <div className="mt-2 space-y-1">
-                        <div className="flex justify-between text-xs text-fg-muted">
-                          <span>股票仓位 {equityPct}%</span>
-                          <span>现金 {100 - equityPct}%</span>
-                        </div>
-                        <div className="h-1.5 overflow-hidden rounded-full bg-line">
-                          <div className="h-full rounded-full bg-primary" style={{ width: `${equityPct}%` }} />
-                        </div>
-                      </div>
-                    )}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
-                      <span>现金 {formatMoney(account.cash, account.currency)}</span>
-                      <span>浮盈 {formatMoney(account.unrealizedPnl, account.currency)}</span>
-                      <span>XIRR {formatPct(account.xirr)}</span>
+                    <div className="mt-0.5 truncate text-xs text-fg-muted">
+                      {alert.stockName} · {alert.summary ?? '查看详情'}
                     </div>
-                  </div>
+                    <div className="mt-0.5 text-xs text-fg-muted">{formatDateTime(alert.createdAt)}</div>
+                  </button>
                 )
               })}
             </div>
           </section>
 
-          <section className="card">
+          {!completedAll && (
+            <section className="card">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-fg">上手清单</h2>
@@ -688,6 +759,7 @@ export default function WorkbenchPage() {
               </div>
             )}
           </section>
+          )}
         </div>
       </div>
     </div>

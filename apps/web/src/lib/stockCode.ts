@@ -125,3 +125,47 @@ export function klineStatusLabel(status: string | null | undefined): string {
       return status
   }
 }
+
+/** 三情景名称中文化映射。 */
+export function scenarioNameLabel(name: string | null | undefined): string {
+  if (!name) return EMPTY
+  switch (name.trim().toLowerCase()) {
+    case 'bear':
+      return '悲观情景'
+    case 'base':
+      return '中性情景'
+    case 'bull':
+      return '乐观情景'
+    default:
+      return name
+  }
+}
+
+/** 最小报价单位规则中文化映射。 */
+export function tickRuleLabel(rule: string | null | undefined): string {
+  if (!rule) return EMPTY
+  switch (rule.trim().toUpperCase()) {
+    case 'A_SHARE_0.01':
+      return 'A 股 0.01 元最小价位'
+    case 'HKEX_TICK_BAND':
+      return '港股分段价位表（HKEX）'
+    default:
+      return rule
+  }
+}
+
+/** 估值结构状态中文化映射。 */
+export function structureStatusLabel(status: string | null | undefined): string {
+  if (!status) return EMPTY
+  switch (status.trim().toUpperCase()) {
+    case 'OK':
+    case 'STRUCTURED':
+      return '结构化完整'
+    case 'DEGRADED_TEXT_ONLY':
+      return '仅保留分析原文'
+    case 'PARTIAL_DEGRADED':
+      return '部分降级'
+    default:
+      return status
+  }
+}

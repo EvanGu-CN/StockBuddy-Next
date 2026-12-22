@@ -5,7 +5,8 @@ from evidence.bundle import EvidenceBundle, EvidenceItem, normalize_bundle, summ
 from evidence.pipeline import EvidencePipeline
 from evidence.providers import (AnnouncementEvidenceProvider, EvidenceOutcome,
                                 EvidenceProvider, FundamentalEvidenceProvider,
-                                RagEvidenceProvider, TavilySearchProvider)
+                                FxEvidenceProvider, RagEvidenceProvider,
+                                TavilySearchProvider)
 from evidence.query_plan import build_query_plan
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "EvidencePipeline",
     "EvidenceProvider",
     "FundamentalEvidenceProvider",
+    "FxEvidenceProvider",
     "RagEvidenceProvider",
     "TavilySearchProvider",
     "build_query_plan",

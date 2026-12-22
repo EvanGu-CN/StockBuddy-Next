@@ -18,11 +18,14 @@ export interface MarkdownViewProps {
   citationIndexMap?: ReadonlyMap<string, number>
   citationMetaMap?: ReadonlyMap<string, CitationMetaHint>
   hideCitations?: boolean
+  streaming?: boolean
   className?: string
 }
 
 const CITATION_OR_INLINE_RE =
-  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[\/?UNTRUSTED_WEB_DATA\]|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g
+  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[\/?UNTRUSTED_WEB_DATA\]|\[(?:行情快照|财报快照|汇率快照)\]|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g
+
+const TRAILING_PARTIAL_CITATION_RE = /\[(?:[0-9a-fA-F]{6,}|(?:fund|quote|rag|web|fx):)[^\]]*$/
 
 function isEvidenceCitation(
   uid: string,
@@ -64,19 +67,21 @@ function renderInline(
   citationIndexMap?: ReadonlyMap<string, number>,
   citationMetaMap?: ReadonlyMap<string, CitationMetaHint>,
   hideCitations?: boolean,
+  streaming?: boolean,
 ): ReactNode[] {
+  const baseText = streaming ? text.replace(TRAILING_PARTIAL_CITATION_RE, '') : text
   const cleaned = hideCitations
-    ? text
+    ? baseText
         .replace(/\[\/UNTRUSTED_WEB_DATA\]/g, '')
         .replace(/\s+\[(?=[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g, (m, offset: number) => {
-          const rest = text.slice(offset + m.length - 1)
+          const rest = baseText.slice(offset + m.length - 1)
           const match = /^\[([A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/.exec(rest)
           if (match && isEvidenceCitation(match[1], citationIndexMap)) {
             return ' ['
           }
           return m
         })
-    : text
+    : baseText
 
   const parts: ReactNode[] = []
   let lastIndex = 0
@@ -101,6 +106,15 @@ function renderInline(
       // 安全边界结束标记，不干扰阅读
     } else if (token === '[UNTRUSTED_WEB_DATA]') {
       parts.push(<Fragment key={`uw-${key++}`}>外部网页</Fragment>)
+    } else if (token === '[行情快照]' || token === '[财报快照]' || token === '[汇率快照]') {
+      parts.push(
+        <span
+          key={`snap-${key++}`}
+          className="ml-0.5 inline-flex items-center rounded-full border border-ai-border bg-ai-bg px-1.5 py-0.5 align-middle text-[10px] font-medium leading-none text-ai"
+        >
+          {token.slice(1, -1)}
+        </span>,
+      )
     } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
         <strong key={`b-${key++}`} className="font-semibold text-fg">
@@ -200,6 +214,7 @@ export default function MarkdownView({
   citationIndexMap,
   citationMetaMap,
   hideCitations = false,
+  streaming = false,
   className = '',
 }: MarkdownViewProps) {
   const effectiveIndexMap = useMemo(
@@ -207,7 +222,7 @@ export default function MarkdownView({
     [citationIndexMap, content],
   )
   const inline = (text: string) =>
-    renderInline(text, onCitationClick, effectiveIndexMap, citationMetaMap, hideCitations)
+    renderInline(text, onCitationClick, effectiveIndexMap, citationMetaMap, hideCitations, streaming)
 
   const lines = content.replace(/\r\n/g, '\n').split('\n')
   const blocks: ReactNode[] = []

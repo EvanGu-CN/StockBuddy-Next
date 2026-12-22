@@ -24,7 +24,7 @@ import ValuationChart from '../components/ValuationChart'
 import TagManagerModal, { TAG_PALETTE } from '../components/watchlist/TagManagerModal'
 import { clearDraft, draftSlot, loadDraft, saveDraft, useUnsavedGuard } from '../lib/draft'
 import { errorText } from '../lib/errors'
-import { EMPTY, formatDateTime, formatNumber, formatPct, formatSignedPct, trendClass } from '../lib/format'
+import { EMPTY, formatDateTime, formatMoneyPrice, formatNumber, formatPct, formatPrice, formatSignedPct, trendClass } from '../lib/format'
 import {
   WATCHLIST_SIGNAL_LABELS,
   countWatchlistSignals,
@@ -37,6 +37,7 @@ import {
   klineSourceLabel,
   klineStatusLabel,
   normalizeStockSearchQuery,
+  tickRuleLabel,
   toInternalSecid,
   uncertaintyLabel,
 } from '../lib/stockCode'
@@ -406,7 +407,8 @@ function summarizeHistorySnapshot(snapshot: Record<string, unknown>): string[] {
       .filter((x): x is string => x !== null)
     return [
       `初始创建（买${after.buyCount ?? EMPTY}/卖${after.sellCount ?? EMPTY}）`,
-      ...[...filledBuy, ...filledSell].slice(0, 6),
+      ...filledBuy,
+      ...filledSell,
     ]
   }
   const chips: string[] = []
@@ -601,7 +603,7 @@ const COMPARE_METRICS: CompareMetric[] = [
   {
     key: 'uncertainty',
     label: '不确定性',
-    render: (stock) => <span>{stock.latestValuation?.uncertainty ?? EMPTY}</span>,
+    render: (stock) => <span>{uncertaintyLabel(stock.latestValuation?.uncertainty)}</span>,
   },
   {
     key: 'valuationAt',
@@ -824,6 +826,47 @@ export default function WatchlistPage() {
     void queryClient.invalidateQueries({ queryKey: ['stock-history'] })
     void queryClient.invalidateQueries({ queryKey: ['groups'] })
     void queryClient.invalidateQueries({ queryKey: ['tags'] })
+    void queryClient.invalidateQueries({ queryKey: ['kline'] })
+  }
+
+  const validateTierForm = (targetForm: typeof form): string | null => {
+    const parseOpt = (raw: string): { valid: boolean; value: number | null } => {
+      const trimmed = raw.trim()
+      if (!trimmed) return { valid: true, value: null }
+      const num = Number(trimmed)
+      if (!Number.isFinite(num) || num <= 0) return { valid: false, value: null }
+      return { valid: true, value: num }
+    }
+    const checkSide = (keys: readonly (keyof typeof form)[], count: number, side: 'buy' | 'sell'): { err: string | null; first: number | null } => {
+      const label = side === 'buy' ? '买' : '卖'
+      let seenEmpty = false
+      let prev: number | null = null
+      let first: number | null = null
+      for (let i = 0; i < count; i += 1) {
+        const res = parseOpt(String(targetForm[keys[i]] ?? ''))
+        if (!res.valid) return { err: `${label}${i + 1}价必须为大于 0 的数字`, first }
+        if (res.value === null) {
+          seenEmpty = true
+          continue
+        }
+        if (seenEmpty) return { err: `启用的${label}价请从第 1 档连续填写，${label}${i + 1}档前不能留空`, first }
+        if (prev !== null) {
+          if (side === 'buy' && !(prev > res.value)) return { err: `买${i}价必须高于买${i + 1}价`, first }
+          if (side === 'sell' && !(prev < res.value)) return { err: `卖${i}价必须低于卖${i + 1}价`, first }
+        }
+        if (i === 0) first = res.value
+        prev = res.value
+      }
+      return { err: null, first }
+    }
+    const buyRes = checkSide(BUY_KEYS, targetForm.buyLevelsCount, 'buy')
+    if (buyRes.err) return buyRes.err
+    const sellRes = checkSide(SELL_KEYS, targetForm.sellLevelsCount, 'sell')
+    if (sellRes.err) return sellRes.err
+    if (buyRes.first !== null && sellRes.first !== null && !(buyRes.first < sellRes.first)) {
+      return '买1价必须小于卖1价'
+    }
+    return null
   }
 
   // 行情刷新走后端手动刷新接口：上游故障仍返回 200（sourceHealth），
@@ -833,7 +876,7 @@ export default function WatchlistPage() {
     onSuccess: (result) => {
       const priced = result.items.filter((item) => item.last !== null).length
       if (result.sourceHealth === 'OK') {
-        toast.success(`行情已刷新：${priced}/${result.items.length} 只（${result.asOf ?? '时点缺失'}）`)
+        toast.success(`行情已刷新：${priced}/${result.items.length} 只（${result.asOf ? formatDateTime(result.asOf) : '时点缺失'}）`)
       } else {
         toast.info(`行情刷新完成，上游状态 ${result.sourceHealth}；缺失价格显示「—」，不补零`)
       }
@@ -1258,14 +1301,14 @@ export default function WatchlistPage() {
               ))}
             </select>
           </div>
-          <div className="w-36">
+          <div className="w-40">
             <label className="label">排序</label>
             <select
               className="input"
               value={sortParam ?? ''}
               onChange={(event) => setParam('sort', event.target.value || null)}
             >
-              <option value="">默认（添加顺序）</option>
+              <option value="">默认顺序</option>
               <option value="decision">决策优先</option>
               <option value="name">名称</option>
               <option value="updated">最近更新</option>
@@ -1448,7 +1491,7 @@ export default function WatchlistPage() {
       )}
 
       <section className="card hidden overflow-x-auto p-0 lg:block">
-        <table className="w-full min-w-[980px] text-center text-sm">
+        <table className="w-full min-w-[860px] text-center text-sm">
           <thead className="border-b border-line bg-surface text-xs text-fg-muted">
             <tr>
               <th className="w-10 px-2 py-3 text-center">
@@ -1571,7 +1614,7 @@ export default function WatchlistPage() {
                       <div className="text-fg-muted">{EMPTY}</div>
                     ) : (
                       <div className="flex flex-col items-center">
-                        <div className="num text-sm font-semibold text-fg">{stock.quote.last}</div>
+                        <div className="num text-sm font-semibold text-fg">{formatPrice(stock.quote.last, stock.currency)}</div>
                         <div className={`num text-[11px] ${trendClass(stock.quote.changePct)}`}>
                           {stock.quote.changePct === null ? EMPTY : `${stock.quote.changePct}%`}
                           {stock.quote.stale && <span className="ml-1 text-warning">缓存</span>}
@@ -1593,7 +1636,7 @@ export default function WatchlistPage() {
                           <div className="whitespace-nowrap text-[11px] text-fg-muted">
                             下一{decision.nextType === 'sell' ? '卖' : '买'}
                             {decision.nextTier ?? ''}{' '}
-                            <span className="font-mono font-medium text-fg">{decision.nextPrice}</span>
+                            <span className="font-mono font-medium text-fg">{formatPrice(decision.nextPrice, stock.currency)}</span>
                             {decision.distancePct !== null && (
                               <span className={`num ${trendClass(decision.distancePct)}`}>
                                 {' '}({decision.distancePct > 0 ? '+' : ''}{decision.distancePct}%)
@@ -1658,11 +1701,11 @@ export default function WatchlistPage() {
                     )}
                   </td>
                   )}
-                  <td className="sticky right-0 z-10 border-l border-line/60 bg-panel px-2.5 py-3 text-center align-middle whitespace-nowrap">
-                    <div className="inline-flex items-center justify-center gap-1.5">
+                  <td className="sticky right-0 z-10 border-l border-line/60 bg-panel px-2 py-3 text-center align-middle whitespace-nowrap">
+                    <div className="inline-flex items-center justify-center gap-1">
                       <button
                         type="button"
-                        className="rounded-lg border border-line bg-panel px-2.5 py-1 text-xs text-fg transition hover:bg-surface"
+                        className="rounded-lg border border-line bg-panel px-2 py-1 text-xs text-fg transition hover:bg-surface"
                         onClick={(event) => {
                           event.stopPropagation()
                           openEdit(stock)
@@ -1670,26 +1713,30 @@ export default function WatchlistPage() {
                       >
                         编辑
                       </button>
-                      <button
-                        type="button"
-                        className="rounded-lg border border-line bg-panel px-2.5 py-1 text-xs text-fg transition hover:bg-surface"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setHistoryFor(stock)
-                        }}
-                      >
-                        历史
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded-lg border border-danger/35 px-2.5 py-1 text-xs text-danger transition hover:bg-danger/10"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          void requestDelete(stock)
-                        }}
-                      >
-                        删除
-                      </button>
+                      <details className="relative" onClick={(event) => event.stopPropagation()}>
+                        <summary
+                          className="list-none cursor-pointer rounded-lg border border-line bg-panel px-2 py-1 text-xs text-fg-muted transition hover:bg-surface hover:text-fg"
+                          aria-label="更多操作"
+                        >
+                          …
+                        </summary>
+                        <div className="absolute right-0 z-30 mt-1 w-28 rounded-lg border border-line bg-panel p-1 shadow-pop text-left">
+                          <button
+                            type="button"
+                            className="block w-full rounded px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface"
+                            onClick={() => setHistoryFor(stock)}
+                          >
+                            变更历史
+                          </button>
+                          <button
+                            type="button"
+                            className="block w-full rounded px-2.5 py-1.5 text-left text-xs text-danger hover:bg-danger/10"
+                            onClick={() => void requestDelete(stock)}
+                          >
+                            删除标的
+                          </button>
+                        </div>
+                      </details>
                     </div>
                   </td>
                 </tr>
@@ -1885,7 +1932,7 @@ export default function WatchlistPage() {
                   ) : (
                     <>
                       <div className="text-base font-bold text-fg">
-                        {stock.currency} {stock.quote.last}
+                        {formatMoneyPrice(stock.quote.last, stock.currency)}
                       </div>
                       <div className={`text-xs ${trendClass(stock.quote.changePct)}`}>
                         {stock.quote.changePct === null ? '—' : `${stock.quote.changePct}%`}
@@ -1966,17 +2013,26 @@ export default function WatchlistPage() {
         <section className="card scroll-mt-20" id="watchlist-kline">
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-fg">K 线 · 买卖档位 · AI 估值带</h2>
+              <h2 className="text-base font-bold text-fg">
+                {kline?.overlay?.valuation?.low != null && kline?.overlay?.valuation?.high != null
+                  ? 'K 线 · 买卖档位 · AI 估值带'
+                  : 'K 线 · 买卖档位 · AI 估值参考'}
+              </h2>
               <p className="text-[11px] text-fg-muted">
                 {selected ? `${selected.name} · ${marketLabel(selected.market)} ${displayStockCode(selected.secid)}` : '请选择标的'}
-                {kline?.asOf ? ` · 数据时点 ${kline.asOf}` : ''}
+                {kline?.asOf ? ` · 数据时点 ${formatDateTime(kline.asOf)}` : ''}
                 {kline?.source ? ` · 来源 ${klineSourceLabel(kline.source)}` : ''}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {selected?.quote?.last != null && (
+                <span className="num rounded bg-surface px-2 py-0.5 text-xs text-fg">
+                  现价 {formatMoneyPrice(selected.quote.last, selected.currency)}
+                </span>
+              )}
               {latestValuation !== null && latestValuation.weightedValue !== null && (
-                <span className="num text-xs text-fg-muted">
-                  {latestValuation.currency} {formatNumber(latestValuation.weightedValue)}
+                <span className="num rounded bg-ai-bg px-2 py-0.5 text-xs font-medium text-ai">
+                  AI 估值 {formatMoneyPrice(latestValuation.weightedValue, latestValuation.currency)}
                 </span>
               )}
               {selected !== null && (
@@ -2129,10 +2185,9 @@ export default function WatchlistPage() {
                     <div className="flex items-center justify-between gap-2">
                       <span>AI 加权现值</span>
                       <span className="font-mono font-semibold text-fg">
-                        {selected.latestValuation.currency}{' '}
                         {selected.latestValuation.weightedValue === null
                           ? EMPTY
-                          : formatNumber(selected.latestValuation.weightedValue)}
+                          : formatMoneyPrice(selected.latestValuation.weightedValue, selected.latestValuation.currency)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
@@ -2145,7 +2200,7 @@ export default function WatchlistPage() {
                   <>
                     <div className="flex items-center justify-between gap-2">
                       <span>最小报价单位</span>
-                      <span className="font-mono text-fg">{latestValuation.tickRule ?? EMPTY}</span>
+                      <span className="text-fg">{tickRuleLabel(latestValuation.tickRule)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span>结构状态</span>
@@ -2163,21 +2218,21 @@ export default function WatchlistPage() {
             <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-3">
               <button
                 type="button"
-                className="btn-ghost min-h-[32px] flex-1 px-2.5 py-1 text-xs"
+                className="btn-ghost min-h-[32px] flex-1 whitespace-nowrap px-2.5 py-1 text-xs"
                 onClick={() => openEdit(selected)}
               >
                 编辑档位
               </button>
               <button
                 type="button"
-                className="btn-primary min-h-[32px] flex-1 px-2.5 py-1 text-xs"
+                className="btn-primary min-h-[32px] flex-1 whitespace-nowrap px-2.5 py-1 text-xs"
                 onClick={() => openValuationFor([selected.id])}
               >
                 发起 AI 估值
               </button>
               <button
                 type="button"
-                className="btn-ai min-h-[32px] px-3 py-1 text-xs"
+                className="btn-ai min-h-[32px] whitespace-nowrap px-3 py-1 text-xs"
                 onClick={() =>
                   openCompany({
                     market: selected.market,
@@ -2216,14 +2271,21 @@ export default function WatchlistPage() {
           className="space-y-5"
           onSubmit={(event) => {
             event.preventDefault()
+            const validationError = validateTierForm(form)
+            if (validationError !== null) {
+              setError(validationError)
+              return
+            }
+            setError(null)
             saveMutation.mutate(toPayload(form))
           }}
         >
           <div className="rounded-xl border border-line bg-ink/40 p-3">
-            <label className="label">按名称或代码检索（仅 A 股 / 港股，A/H 分别列出）</label>
+            <label className="label" htmlFor="wl-resolve-query">按名称或代码检索（仅 A 股 / 港股，A/H 分别列出）</label>
             <div className="flex gap-2">
               <input
-                className="input"
+                id="wl-resolve-query"
+                className="input min-w-0 flex-1"
                 value={resolveQuery}
                 placeholder="中国平安 / 601318 / 00700"
                 onChange={(event) => setResolveQuery(event.target.value)}
@@ -2236,7 +2298,7 @@ export default function WatchlistPage() {
               />
               <button
                 type="button"
-                className="rounded-lg border border-line px-3 text-xs text-slate-300 hover:text-white"
+                className="shrink-0 whitespace-nowrap rounded-lg border border-line px-3 text-xs text-slate-300 hover:text-white"
                 disabled={resolving}
                 onClick={() => void runResolve()}
               >
@@ -2272,35 +2334,35 @@ export default function WatchlistPage() {
           </div>
           <div className="grid gap-4 md:grid-cols-3">
             <div>
-              <label className="label">名称</label>
-              <input className="input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required />
+              <label className="label" htmlFor="wl-form-name">名称</label>
+              <input id="wl-form-name" className="input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required />
             </div>
             <div>
-              <label className="label">市场</label>
-              <select className="input" value={form.market} onChange={(event) => setForm({ ...form, market: event.target.value as Market })}>
-                <option value="A_SHARE">A 股</option>
-                <option value="HK_STOCK">港股</option>
+              <label className="label" htmlFor="wl-form-market">市场</label>
+              <select id="wl-form-market" className="input" value={form.market} onChange={(event) => setForm({ ...form, market: event.target.value as Market })}>
+                <option value="A_SHARE">A 股（CNY）</option>
+                <option value="HK_STOCK">港股（HKD）</option>
               </select>
             </div>
             <div>
-              <label className="label">股票代码</label>
-              <input className="input font-mono" value={form.secid} onChange={(event) => setForm({ ...form, secid: event.target.value })} placeholder="如 600519 / 300750 / 00700" required />
+              <label className="label" htmlFor="wl-form-secid">股票代码</label>
+              <input id="wl-form-secid" className="input font-mono" value={form.secid} onChange={(event) => setForm({ ...form, secid: event.target.value })} placeholder="如 600519 / 300750 / 00700" required />
             </div>
           </div>
           <div className="grid gap-4 md:grid-cols-3">
             <div>
-              <label className="label">分组（兼容旧字段）</label>
-              <input className="input" value={form.groupName} onChange={(event) => setForm({ ...form, groupName: event.target.value })} />
+              <label className="label" htmlFor="wl-form-group">分组</label>
+              <input id="wl-form-group" className="input" value={form.groupName} onChange={(event) => setForm({ ...form, groupName: event.target.value })} />
             </div>
             <div>
-              <label className="label">启用买入档数</label>
-              <select className="input" value={form.buyLevelsCount} onChange={(event) => setForm({ ...form, buyLevelsCount: Number(event.target.value) })}>
+              <label className="label" htmlFor="wl-form-buy-count">启用买入档数</label>
+              <select id="wl-form-buy-count" className="input" value={form.buyLevelsCount} onChange={(event) => setForm({ ...form, buyLevelsCount: Number(event.target.value) })}>
                 {[1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count} 档</option>)}
               </select>
             </div>
             <div>
-              <label className="label">启用卖出档数</label>
-              <select className="input" value={form.sellLevelsCount} onChange={(event) => setForm({ ...form, sellLevelsCount: Number(event.target.value) })}>
+              <label className="label" htmlFor="wl-form-sell-count">启用卖出档数</label>
+              <select id="wl-form-sell-count" className="input" value={form.sellLevelsCount} onChange={(event) => setForm({ ...form, sellLevelsCount: Number(event.target.value) })}>
                 {[1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count} 档</option>)}
               </select>
             </div>
@@ -2373,36 +2435,64 @@ export default function WatchlistPage() {
           </div>
           <div className="grid gap-4 md:grid-cols-2">
             <div>
-              <div className="label text-down">买入价（买1 最接近现价，休眠档不擦除）</div>
-              <div className="grid grid-cols-5 gap-2">
-                {BUY_KEYS.map((key, index) => (
-                  <input
-                    key={key}
-                    className="input font-mono"
-                    value={form[key]}
-                    disabled={index >= form.buyLevelsCount}
-                    onChange={(event) => updatePrice(key, event.target.value)}
-                    placeholder={`B${index + 1}`}
-                  />
-                ))}
+              <div className="label text-down">
+                买入价（{form.market === 'HK_STOCK' ? 'HKD' : 'CNY'}，买1 最接近现价，休眠档保留历史价）
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">可先留空后续再补，启用 {enabledBuy.length} 档；未启用档位仅休眠。</div>
+              <div className="grid grid-cols-5 gap-2">
+                {BUY_KEYS.map((key, index) => {
+                  const dormant = index >= form.buyLevelsCount
+                  return (
+                    <div key={key} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <label htmlFor={`wl-${key}`} className={dormant ? 'text-fg-muted' : 'text-down'}>买{index + 1}</label>
+                        {dormant && (
+                          <span className="rounded bg-surface px-1 text-[9px] text-fg-muted">休眠</span>
+                        )}
+                      </div>
+                      <input
+                        id={`wl-${key}`}
+                        className="input !px-2 font-mono text-xs"
+                        value={form[key]}
+                        disabled={dormant}
+                        title={dormant ? '休眠档位不参与触发，历史价保留不擦除' : undefined}
+                        onChange={(event) => updatePrice(key, event.target.value)}
+                        placeholder={`买${index + 1}`}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="mt-1 text-[11px] text-fg-muted">可先留空后续再补，启用 {enabledBuy.length} 档；未启用档位仅休眠。</div>
             </div>
             <div>
-              <div className="label text-red-300">卖出价（越小越靠前）</div>
-              <div className="grid grid-cols-5 gap-2">
-                {SELL_KEYS.map((key, index) => (
-                  <input
-                    key={key}
-                    className="input font-mono"
-                    value={form[key]}
-                    disabled={index >= form.sellLevelsCount}
-                    onChange={(event) => updatePrice(key, event.target.value)}
-                    placeholder={`S${index + 1}`}
-                  />
-                ))}
+              <div className="label text-up">
+                卖出价（{form.market === 'HK_STOCK' ? 'HKD' : 'CNY'}，卖1 最低，依次递增）
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">可先留空后续再补，启用 {enabledSell.length} 档；若同时填写须满足 buy1 &lt; sell1。</div>
+              <div className="grid grid-cols-5 gap-2">
+                {SELL_KEYS.map((key, index) => {
+                  const dormant = index >= form.sellLevelsCount
+                  return (
+                    <div key={key} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <label htmlFor={`wl-${key}`} className={dormant ? 'text-fg-muted' : 'text-up'}>卖{index + 1}</label>
+                        {dormant && (
+                          <span className="rounded bg-surface px-1 text-[9px] text-fg-muted">休眠</span>
+                        )}
+                      </div>
+                      <input
+                        id={`wl-${key}`}
+                        className="input !px-2 font-mono text-xs"
+                        value={form[key]}
+                        disabled={dormant}
+                        title={dormant ? '休眠档位不参与触发，历史价保留不擦除' : undefined}
+                        onChange={(event) => updatePrice(key, event.target.value)}
+                        placeholder={`卖${index + 1}`}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="mt-1 text-[11px] text-fg-muted">可先留空后续再补，启用 {enabledSell.length} 档；若同时填写须满足买1价 &lt; 卖1价。</div>
             </div>
           </div>
           {error !== null && <div className="text-xs text-red-300">{error}</div>}

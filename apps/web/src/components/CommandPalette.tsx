@@ -6,6 +6,7 @@ import type { ResearchLibraryItem, Stock } from '../api/types'
 import { formatNumber, formatSignedPct, trendClass } from '../lib/format'
 import { RESEARCH_SOURCE_LABELS } from '../lib/research'
 import { displayStockCode, normalizeStockSearchQuery } from '../lib/stockCode'
+import { useAuth } from '../auth/AuthContext'
 import { useCompanyDrawer } from './CompanyDrawer'
 
 interface PageShortcut {
@@ -43,6 +44,7 @@ export default function CommandPalette({
   onClose: () => void
 }) {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const { openCompany } = useCompanyDrawer()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = useState('')
@@ -99,10 +101,11 @@ export default function CommandPalette({
 
     const matchedPages = PAGE_SHORTCUTS.filter(
       (page) =>
-        kw === '' ||
-        page.label.toLowerCase().includes(kw) ||
-        page.hint.toLowerCase().includes(kw) ||
-        page.keywords.toLowerCase().includes(kw),
+        (page.to !== '/security' || user?.role === 'ADMIN') &&
+        (kw === '' ||
+          page.label.toLowerCase().includes(kw) ||
+          page.hint.toLowerCase().includes(kw) ||
+          page.keywords.toLowerCase().includes(kw)),
     ).slice(0, kw === '' ? 6 : 8)
 
     const flat: PaletteItem[] = [

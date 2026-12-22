@@ -151,9 +151,12 @@ async function request<T>(
   if (!response.ok || (envelope !== null && !envelope.success)) {
     if (response.status === 401) {
       clearToken()
-      // AuthProvider 监听该事件清空登录态，Protected 路由据此回到登录页并提示原因。
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('sb:auth-expired', { detail: { hadToken: token !== null } }))
+      const hadToken = token !== null && token.trim() !== ''
+      const isAuthCredentialPath = path === '/api/v2/auth/login' || path === '/api/v2/auth/register'
+      // 仅在非登录/注册接口且（此前持有 token，或不是首次无 token 探测 /auth/me）时广播失效事件，
+      // 避免首次未登录访问误弹「登录已失效」。
+      if (!isAuthCredentialPath && (hadToken || path !== '/api/v2/auth/me') && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sb:auth-expired', { detail: { hadToken } }))
       }
     }
     throw new ApiError(
@@ -169,6 +172,8 @@ function json(body: unknown): RequestInit {
   return { method: 'POST', body: JSON.stringify(body) }
 }
 
+let inflightMe: Promise<AuthUser> | null = null
+
 export const api = {
   auth: {
     register: (username: string, password: string) =>
@@ -176,7 +181,14 @@ export const api = {
     login: (username: string, password: string) =>
       request<AuthResult>('/api/v2/auth/login', json({ username, password })),
     logout: () => request<void>('/api/v2/auth/logout', { method: 'POST' }),
-    me: () => request<AuthUser>('/api/v2/auth/me'),
+    me: () => {
+      if (inflightMe === null) {
+        inflightMe = request<AuthUser>('/api/v2/auth/me').finally(() => {
+          inflightMe = null
+        })
+      }
+      return inflightMe
+    },
   },
   stocks: {
     list: (query: {
@@ -300,6 +312,11 @@ export const api = {
       ),
     createTransaction: (payload: TransactionInput) =>
       request<HoldingTransaction>('/api/v2/holdings/transactions', json(payload)),
+    updateTransaction: (id: number, payload: TransactionInput) =>
+      request<HoldingTransaction>(`/api/v2/holdings/transactions/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
     deleteTransaction: (id: number) =>
       request<void>(`/api/v2/holdings/transactions/${id}`, { method: 'DELETE' }),
     rebuild: () => request<Holding[]>('/api/v2/holdings/rebuild', { method: 'POST' }),
@@ -523,11 +540,13 @@ export async function streamAsk(
   question: string,
   handlers: AskStreamHandlers,
   aiSource: string = 'SITE',
+  signal?: AbortSignal,
 ): Promise<void> {
   const token = getToken()
   const response = await fetch(`/api/v2/research/conversations/${conversationId}/messages`, {
     method: 'POST',
     credentials: 'include',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -583,6 +602,7 @@ export async function streamAsk(
     return false
   }
 
+  let streamClosed = false
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -593,17 +613,22 @@ export async function streamAsk(
       }
       const frames = buffer.split('\n\n')
       buffer = done ? '' : (frames.pop() ?? '')
-      for (const frame of frames) {
-        if (frame.trim() !== '' && dispatchFrame(frame)) {
-          terminated = true
-          break
+      if (!terminated) {
+        for (const frame of frames) {
+          if (frame.trim() !== '' && dispatchFrame(frame)) {
+            terminated = true
+            break
+          }
         }
       }
-      if (terminated || done) {
+      if (done) {
+        streamClosed = true
         break
       }
     }
   } finally {
-    void reader.cancel().catch(() => {})
+    if (!streamClosed) {
+      void reader.cancel().catch(() => {})
+    }
   }
 }

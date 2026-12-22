@@ -387,10 +387,105 @@ def test_prompts_include_valuation_date_and_anti_bvps_anchor_rule():
     s1 = build_stage1_messages(TASK, [])
     assert "估值基准日:" in s1[1]["content"]
     assert "严禁机械按 1 倍每股净资产" in s1[0]["content"]
+    assert "折算至估值基准日的每股内在价值（现值）" in s1[0]["content"]
+    assert "7.5%～9.0%" in s1[0]["content"]
+    assert "下行压力参考值" in s1[0]["content"]
+    assert "不得仅因缺少第三方一致预期或单季波动就评 HIGH" in s1[0]["content"]
+
+    s1_quick = build_stage1_messages(TASK, [], mode="QUICK")
+    assert "快速复核" in s1_quick[0]["content"]
+    assert "严禁机械按 1 倍每股净资产" in s1_quick[0]["content"]
+    assert "不可执行" in s1_quick[0]["content"]
 
     s2 = build_stage2_messages("Stage 1 纪要", [])
     assert "估值基准日（data_as_of 填此日期）:" in s2[1]["content"]
     assert "bear < base < bull" in s2[0]["content"]
+    assert "bear.high <= base.mid <= bull.low" in s2[0]["content"]
+
+
+def test_parse_stage2_accepts_banded_scenarios_and_flags_defaults():
+    payload = {
+        "company": "贵州茅台",
+        "currency": "CNY",
+        "data_as_of": "2026-12-20",
+        "valuation_basis": "present_value",
+        "scenarios": [
+            {"name": "bear", "low": 1000, "mid": 1150, "high": 1250, "value": 1150, "probability": 25, "method": "PE"},
+            {"name": "base", "low": 1350, "mid": 1500, "high": 1650, "value": 1500, "probability": 50, "method": "DCF"},
+            {"name": "bull", "low": 1700, "mid": 1850, "high": 2000, "value": 1850, "probability": 25, "method": "PE"},
+        ],
+        "downside_stress": {"value": 980, "assumptions": "需求继续承压", "thesis_survives": True},
+        "uncertainty": "medium",
+        "citations": [{"chunk_uid": "fund:1", "note": "年报"}],
+    }
+
+    parsed = parse_stage2_json(json.dumps(payload, ensure_ascii=False))
+    # 1150*0.25 + 1500*0.50 + 1850*0.25 = 287.5 + 750 + 462.5 = 1500
+    assert parsed["weighted_value"] == 1500.0
+    assert parsed["uncertainty"] == "MEDIUM"
+    assert "default_probabilities" in parsed["quality_flags"]
+    assert parsed["scenarios"][0]["value"] == 1150.0
+
+
+def test_parse_stage2_rejects_invalid_banded_constraints():
+    base_payload = {
+        "company": "贵州茅台",
+        "currency": "CNY",
+        "data_as_of": "2026-12-20",
+        "scenarios": [
+            {"name": "bear", "low": 1000, "mid": 1150, "high": 1250, "probability": 20},
+            {"name": "base", "low": 1350, "mid": 1500, "high": 1650, "probability": 55},
+            {"name": "bull", "low": 1700, "mid": 1850, "high": 2000, "probability": 25},
+        ],
+    }
+
+    def _expect_error(mutated, needle):
+        try:
+            parse_stage2_json(json.dumps(mutated, ensure_ascii=False))
+            raise AssertionError(f"expected Stage2Error containing {needle!r}")
+        except Exception as exc:
+            assert needle in str(exc), f"expected {needle!r} in {exc!r}"
+
+    bad_inner = json.loads(json.dumps(base_payload))
+    bad_inner["scenarios"][0]["low"] = 1200  # low > mid
+    _expect_error(bad_inner, "low <= mid <= high")
+
+    bad_boundary = json.loads(json.dumps(base_payload))
+    bad_boundary["scenarios"][0]["high"] = 1600  # bear.high > base.mid
+    _expect_error(bad_boundary, "bear.high <= base.mid <= bull.low")
+
+    bad_value_sync = json.loads(json.dumps(base_payload))
+    bad_value_sync["scenarios"][1]["value"] = 1520  # != mid 1500
+    _expect_error(bad_value_sync, "value must match mid")
+
+    bad_stress = json.loads(json.dumps(base_payload))
+    bad_stress["downside_stress"] = {"value": 1200, "assumptions": "too high"}  # > bear.mid 1150
+    _expect_error(bad_stress, "downside_stress value")
+
+
+def test_parse_stage2_flags_wide_band():
+    payload = {
+        "company": "示例股",
+        "currency": "CNY",
+        "data_as_of": "2026-12-20",
+        "scenarios": [
+            {"name": "bear", "low": 50, "mid": 100, "high": 160, "probability": 30},  # width 1.1 > 1.0
+            {"name": "base", "low": 160, "mid": 180, "high": 200, "probability": 45},
+            {"name": "bull", "low": 200, "mid": 220, "high": 250, "probability": 25},
+        ],
+    }
+    parsed = parse_stage2_json(json.dumps(payload, ensure_ascii=False))
+    assert "range_too_wide" in parsed["quality_flags"]
+
+
+async def test_stage1_unexecuted_tool_call_is_rejected():
+    llm = FakeLLM([response('<tool_call><function=web_search><parameter=query>茅台</parameter></function></tool_call>')])
+    runner = TwoStageValuationRunner(llm)
+
+    event = await runner.run(TASK)
+
+    assert event["status"] == "FAILED"
+    assert event["errorCode"] == "STAGE1_INCOMPLETE"
 
 
 async def test_task_worker_passes_cancel_check_to_runner():

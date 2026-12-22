@@ -9,13 +9,25 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import type { FundamentalSummaryLine, Market, ResearchLibraryItem } from '../api/types'
-import { EMPTY, formatDateTime, formatMoney, formatNumber, formatSignedPct } from '../lib/format'
-import { displayStockCode } from '../lib/stockCode'
+import {
+  EMPTY,
+  formatCompactMoney,
+  formatDateTime,
+  formatMoney,
+  formatMoneyPrice,
+  formatNumber,
+  formatPct,
+  formatSignedPct,
+} from '../lib/format'
+import { ExampleBadge } from './StatusPill'
+import { isExampleRecord, stripExamplePrefix } from '../lib/demo'
+import { evidenceSourceLabel, formatPageSection } from '../lib/evidenceLabels'
+import { displayStockCode, uncertaintyLabel } from '../lib/stockCode'
 import { FRESHNESS_CLASS, FRESHNESS_LABEL } from '../lib/rag'
-import { RESEARCH_SOURCE_LABELS } from '../lib/research'
+import { formatLibrarySummary, formatResearchTitle, RESEARCH_SOURCE_LABELS } from '../lib/research'
 import EmptyState from './EmptyState'
 import ErrorState from './ErrorState'
 import { SkeletonText } from './Skeleton'
@@ -135,15 +147,8 @@ function summaryValue(line: FundamentalSummaryLine): string {
     return `${formatNumber(line.value)}%`
   }
   const numeric = Number(line.value)
-  if ((line.unit === 'CNY' || line.unit === 'HKD') && Number.isFinite(numeric)) {
-    const symbol = line.unit === 'CNY' ? '¥' : 'HK$'
-    if (Math.abs(numeric) >= 100_000_000) {
-      return `${symbol}${(numeric / 100_000_000).toFixed(2)} 亿`
-    }
-    if (Math.abs(numeric) >= 10_000) {
-      return `${symbol}${(numeric / 10_000).toFixed(2)} 万`
-    }
-    return formatMoney(line.value, line.unit)
+  if ((line.unit === 'CNY' || line.unit === 'HKD' || line.unit === 'USD') && Number.isFinite(numeric)) {
+    return formatCompactMoney(numeric, line.unit, 2)
   }
   return `${formatNumber(line.value)}${line.unit ?? ''}`
 }
@@ -169,6 +174,7 @@ function CompanyDrawerPanel({
   onSwitch: (next: CompanyTarget) => void
 }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const closeRef = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
     closeRef.current?.focus()
@@ -187,6 +193,19 @@ function CompanyDrawerPanel({
   const stockId = target.stockId ?? matched?.id ?? null
   const displayName = matched?.name ?? target.name
   const marketLabel = target.market === 'A_SHARE' ? 'A 股' : '港股'
+
+  // 在自选页内通过抽屉切换 A/H 股时，同步 URL 的 stockId，让背景高亮与 K 线实体保持一致。
+  useEffect(() => {
+    if (location.pathname !== '/watchlist' || stockId === null) {
+      return
+    }
+    const params = new URLSearchParams(location.search)
+    const currentId = Number(params.get('stockId') ?? '0')
+    if (currentId !== stockId) {
+      params.set('stockId', String(stockId))
+      navigate(`/watchlist?${params.toString()}`, { replace: true })
+    }
+  }, [location.pathname, location.search, stockId, navigate])
 
   const fundamentalsQuery = useQuery({
     queryKey: ['company-fundamentals', stockId],
@@ -215,11 +234,23 @@ function CompanyDrawerPanel({
   })
 
   const fundamentals = fundamentalsQuery.data
+  const tradingCurrency = fundamentals?.currency ?? (target.market === 'A_SHARE' ? 'CNY' : 'HKD')
+  const reportCurrency = fundamentals?.latest?.currency ?? tradingCurrency
+  const currencyDiffers =
+    fundamentals?.latest?.currency != null && reportCurrency !== tradingCurrency
   const premium = premiumQuery.data
   const valuations = valuationsQuery.data ?? []
   const reports = (researchQuery.data ?? [])
     .filter((item) => item.sourceType !== 'VALUATION')
     .slice(0, 5)
+  const reportTitleCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of reports) {
+      const normalized = formatResearchTitle(item.title, item.market, item.secid, displayName).text
+      counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
+    }
+    return counts
+  }, [reports, displayName])
   const evidenceItems = evidenceQuery.data?.items ?? []
 
   const goWatchlist = () => {
@@ -268,11 +299,14 @@ function CompanyDrawerPanel({
                   {marketLabel}
                 </span>
                 <span className="pill bg-surface text-fg-muted">
-                  {fundamentals?.currency ?? (target.market === 'A_SHARE' ? 'CNY' : 'HKD')}
+                  交易币种 {tradingCurrency}
                 </span>
+                {target.stockId == null && lookupQuery.isSuccess && stockId === null && (
+                  <span className="pill bg-warning/15 text-warning">对照视图 · 未加自选</span>
+                )}
               </div>
               <div className="mt-1 font-mono text-[11px] text-fg-muted">
-                {marketLabel} · {displayStockCode(target.secid)} · 只读上下文（不写业务表）
+                {marketLabel} · {displayStockCode(target.secid)} · 只读上下文
               </div>
             </div>
             <button
@@ -362,13 +396,24 @@ function CompanyDrawerPanel({
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
                   <span>最新报告期 {fundamentals.latest?.reportDate ?? EMPTY}</span>
                   <span>{fundamentals.latest?.reportType ?? EMPTY}</span>
+                  <span>财报币种 {reportCurrency}</span>
+                  {currencyDiffers && (
+                    <span className="pill bg-info/15 text-info">
+                      财报 {reportCurrency} · 交易 {tradingCurrency}
+                    </span>
+                  )}
                   {fundamentals.stale && <span className="text-amber-300">刷新失败，展示缓存</span>}
                 </div>
                 {fundamentals.summary.length > 0 ? (
                   <div className="grid grid-cols-2 gap-2">
                     {fundamentals.summary.map((line) => (
                       <div key={line.key} className="rounded-lg border border-line bg-ink/40 px-2 py-1.5">
-                        <div className="text-[10px] text-slate-500">{line.label}</div>
+                        <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                          <span>{line.label}</span>
+                          {currencyDiffers && (line.unit === 'CNY' || line.unit === 'HKD' || line.unit === 'USD') && (
+                            <span className="font-mono text-[10px] text-fg-muted">{line.unit}</span>
+                          )}
+                        </div>
                         <div className="num mt-0.5 truncate text-sm text-white" title={summaryTitle(line)}>
                           {summaryValue(line)}
                         </div>
@@ -401,6 +446,9 @@ function CompanyDrawerPanel({
                   </div>
                 )}
                 <div className="text-[10px] text-slate-500">
+                  {currencyDiffers
+                    ? `财报口径 ${reportCurrency}（证券交易币种 ${tradingCurrency}，未做汇率折算） · `
+                    : `财报币种 ${reportCurrency} · `}
                   来源 {fundamentals.source ?? EMPTY} · 抓取 {formatDateTime(fundamentals.fetchedAt)} ·
                   金额按亿/万缩写，悬停看原值，缺失显示「—」
                 </div>
@@ -410,7 +458,7 @@ function CompanyDrawerPanel({
 
           <Section
             title="经营与证据"
-            meta={<span className="text-[10px] text-slate-500">RAG 仅检索本标的资料</span>}
+            meta={<span className="text-[10px] text-slate-500">仅检索本标的已入库资料</span>}
           >
             <div className="flex gap-2">
               <input
@@ -456,32 +504,48 @@ function CompanyDrawerPanel({
                   }
                 />
               )}
-              {evidenceItems.map((hit) => (
-                <div key={hit.chunkUid} className="rounded-lg border border-line bg-ink/40 px-2 py-2">
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
-                    <span className="truncate font-mono">{hit.chunkUid}</span>
-                    <span className="shrink-0">
-                      {hit.rerankScore === null ? EMPTY : `重排 ${hit.rerankScore.toFixed(2)}`}
-                    </span>
-                  </div>
-                  <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-300">{hit.content}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
-                    <span className={`pill ${FRESHNESS_CLASS[hit.freshness]}`}>
-                      {FRESHNESS_LABEL[hit.freshness]}
-                    </span>
-                    {hit.sourceType !== null && <span>{hit.sourceType}</span>}
-                    <span>{hit.sectionPath ?? '未标注章节'}</span>
-                    {hit.pageNo !== null ? <span>· 第 {hit.pageNo} 页</span> : ''}
-                    {hit.isTable === true ? <span>· 表格</span> : ''}
-                    {hit.asOf !== null ? <span>· 报告期 {hit.asOf}</span> : ''}
-                    {hit.conflictMetrics.length > 0 && (
-                      <span className="pill bg-amber-500/15 text-amber-300">
-                        冲突 {hit.conflictMetrics.join('/')}
+              {evidenceItems.map((hit) => {
+                const isExample = isExampleRecord({
+                  title: hit.documentTitle,
+                  content: hit.content,
+                  fileName: hit.fileName,
+                })
+                const cleanContent = stripExamplePrefix(hit.content).text
+                const docLabel = hit.documentTitle || hit.fileName || evidenceSourceLabel(hit.sourceType)
+                const pageSection = formatPageSection(hit.pageNo, hit.sectionPath)
+                return (
+                  <div key={hit.chunkUid} className="rounded-lg border border-line bg-ink/40 px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {isExample && <ExampleBadge />}
+                        <span className="truncate font-medium text-fg">{docLabel}</span>
+                      </div>
+                      {hit.asOf !== null && <span className="shrink-0 text-[10px] text-fg-muted">{hit.asOf}</span>}
+                    </div>
+                    <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-300">{cleanContent}</p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                      <span className={`pill ${FRESHNESS_CLASS[hit.freshness]}`}>
+                        {FRESHNESS_LABEL[hit.freshness]}
                       </span>
-                    )}
+                      {hit.sourceType !== null && <span>{evidenceSourceLabel(hit.sourceType)}</span>}
+                      <span>· {pageSection}</span>
+                      {hit.isTable === true ? <span>· 表格</span> : ''}
+                      {!isExample && hit.conflictMetrics.length > 0 && (
+                        <span className="pill bg-amber-500/15 text-amber-300">
+                          冲突 {hit.conflictMetrics.join('/')}
+                        </span>
+                      )}
+                    </div>
+                    <details className="mt-1.5 text-[10px] text-slate-500">
+                      <summary className="cursor-pointer select-none hover:text-slate-300">技术详情</summary>
+                      <div className="mt-1 space-y-0.5 rounded bg-ink/50 px-2 py-1 font-mono text-[10px]">
+                        <div className="break-all">编号：{hit.chunkUid}</div>
+                        <div>相关性分：{hit.rerankScore === null ? EMPTY : hit.rerankScore.toFixed(2)}</div>
+                      </div>
+                    </details>
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </Section>
 
@@ -512,21 +576,37 @@ function CompanyDrawerPanel({
               />
             )}
             <div className="space-y-2">
-              {reports.map((item) => (
-                <button
-                  key={item.id}
-                  className="w-full rounded-lg border border-line bg-ink/40 px-2 py-2 text-left transition hover:border-brand/40 hover:bg-white/[0.03]"
-                  onClick={() => openReport(item)}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-white">{item.title}</span>
-                    <span className="pill shrink-0 border border-line text-slate-400">
-                      {RESEARCH_SOURCE_LABELS[item.sourceType] ?? item.sourceType}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[10px] text-slate-500">{formatDateTime(item.createdAt)}</div>
-                </button>
-              ))}
+              {reports.map((item) => {
+                const formatted = formatResearchTitle(item.title, item.market, item.secid, displayName)
+                const isDup = (reportTitleCounts.get(formatted.text) ?? 0) > 1
+                const summaryText = formatLibrarySummary(item)
+                return (
+                  <button
+                    key={item.id}
+                    className="w-full rounded-lg border border-line bg-ink/40 px-2.5 py-2 text-left transition hover:border-brand/40 hover:bg-white/[0.03]"
+                    onClick={() => openReport(item)}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {formatted.isExample && <ExampleBadge />}
+                        <span className="truncate text-xs font-semibold text-white">
+                          {formatted.text}
+                          {isDup && item.reportId !== null && (
+                            <span className="ml-1 font-mono font-normal text-fg-muted">#{item.reportId}</span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="pill shrink-0 border border-line text-slate-400">
+                        {RESEARCH_SOURCE_LABELS[item.sourceType] ?? item.sourceType}
+                      </span>
+                    </div>
+                    {summaryText !== null && (
+                      <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-400">{summaryText}</div>
+                    )}
+                    <div className="mt-0.5 text-[10px] text-slate-500">{formatDateTime(item.createdAt)}</div>
+                  </button>
+                )
+              })}
             </div>
           </Section>
 
@@ -559,14 +639,14 @@ function CompanyDrawerPanel({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="num text-xs text-white">
-                      {valuation.currency} {formatNumber(valuation.weightedValue)}
+                      {formatMoneyPrice(valuation.weightedValue, valuation.currency)}
                     </span>
                     <span className={`pill ${valuation.structureStatus === 'DEGRADED_TEXT_ONLY' ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-500/15 text-slate-300'}`}>
                       {valuation.valuationMode === 'QUICK' ? '快速' : '全面'}
                     </span>
                   </div>
                   <div className="mt-0.5 text-[10px] text-slate-500">
-                    加权现值 · 不确定性 {valuation.uncertainty ?? EMPTY} · 数据时点 {valuation.dataAsOf ?? EMPTY} ·{' '}
+                    加权现值 · {uncertaintyLabel(valuation.uncertainty)} · 数据时点 {valuation.dataAsOf ?? EMPTY} ·{' '}
                     {formatDateTime(valuation.createdAt)}
                   </div>
                 </button>
@@ -607,8 +687,26 @@ function CompanyDrawerPanel({
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="pill bg-red-500/15 text-red-300">A 股溢价 {formatSignedPct(premium.premiumPct)}</span>
-                  <span className="pill bg-emerald-500/15 text-emerald-300">H 股折价 {formatSignedPct(premium.discountPct)}</span>
+                  {premium.premiumPct !== null && Number.isFinite(Number(premium.premiumPct)) && (() => {
+                    const p = Number(premium.premiumPct)
+                    return (
+                      <span className={`pill ${p >= 0 ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
+                        {p >= 0
+                          ? `A 股溢价 ${formatPct(p)}`
+                          : `A 股折价 ${formatPct(Math.abs(p))}`}
+                      </span>
+                    )
+                  })()}
+                  {premium.discountPct !== null && Number.isFinite(Number(premium.discountPct)) && (() => {
+                    const d = Number(premium.discountPct)
+                    return (
+                      <span className={`pill ${d >= 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-red-500/15 text-red-300'}`}>
+                        {d >= 0
+                          ? `H 股折价 ${formatPct(d)}`
+                          : `H 股溢价 ${formatPct(Math.abs(d))}`}
+                      </span>
+                    )
+                  })()}
                 </div>
                 <div className="text-[10px] text-slate-500">
                   汇率 HKD/CNY {premium.fxRate ?? EMPTY}

@@ -276,35 +276,45 @@ class SinaSectorProvider:
     async def fetch(self, top: int = DEFAULT_TOP) -> dict[str, Any]:
         limit = to_top(top)
         now = self._clock()
-        kinds = (KIND_GAINER, KIND_LOSER, KIND_INFLOW)
-        results = await asyncio.gather(*(self._fetch_kind(kind, limit) for kind in kinds))
+        # Fetch the full Sina industry board snapshot (48 boards) in ONE request so
+        # gainers, losers and net-inflow rankings always reflect identical numbers.
+        try:
+            text = await self._get_text(build_sina_sector_url(KIND_GAINER, 100))
+            all_rows = parse_sina_sector_payload(text, KIND_GAINER)
+        except Exception as exc:
+            logger.warning("sina sector snapshot request failed: %s", exc)
+            return self._payload(now, [], "sector_unavailable")
+
+        if not all_rows:
+            return self._payload(now, [], "sector_unavailable")
+
+        def _re_rank(rows: list[dict[str, Any]], kind: str, key: str,
+                     reverse: bool) -> list[dict[str, Any]]:
+            valid: list[tuple[Decimal, dict[str, Any]]] = []
+            for row in rows:
+                raw_val = row.get(key)
+                if raw_val is None or raw_val == "":
+                    continue
+                try:
+                    valid.append((Decimal(str(raw_val)), row))
+                except (InvalidOperation, ValueError):
+                    continue
+            valid.sort(key=lambda pair: pair[0], reverse=reverse)
+            return [{**row, "kind": kind, "rank": idx + 1} for idx, (_, row) in enumerate(valid[:limit])]
 
         items: list[dict[str, Any]] = []
-        failed: list[str] = []
-        for kind, parsed in zip(kinds, results):
-            if parsed is None:
-                failed.append(kind)
-            else:
-                items.extend(parsed)
-
-        if not items:
-            return self._payload(now, [], "sector_unavailable")
-        return self._payload(now, items, "sector_partial" if failed else None)
-
-    async def _fetch_kind(self, kind: str, limit: int) -> list[dict[str, Any]] | None:
-        try:
-            text = await self._get_text(build_sina_sector_url(kind, limit))
-            return parse_sina_sector_payload(text, kind)
-        except Exception as exc:
-            logger.warning("sina sector %s request failed: %s", kind, exc)
-            return None
+        items.extend(_re_rank(all_rows, KIND_GAINER, "changePct", True))
+        items.extend(_re_rank(all_rows, KIND_LOSER, "changePct", False))
+        items.extend(_re_rank(all_rows, KIND_INFLOW, "mainNetInflow", True))
+        return self._payload(now, items, None)
 
     @staticmethod
     def _payload(now: datetime, items: list[dict[str, Any]], error: str | None) -> dict[str, Any]:
+        iso = now.isoformat(timespec="seconds")
         return {
             "source": SINA_SOURCE,
-            "fetchedAt": now.isoformat(timespec="seconds"),
-            "asOf": None,
+            "fetchedAt": iso,
+            "asOf": iso,
             "items": items,
             "error": error,
         }

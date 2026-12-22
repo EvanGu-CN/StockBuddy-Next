@@ -3,13 +3,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, streamAsk } from '../api/client'
 import { useDefaultAiSource } from '../api/hooks'
-import type { AskCitation, MessageView } from '../api/types'
+import type { AskCitation, AskErrorPayload, MessageView } from '../api/types'
 import { useConfirm } from '../components/ConfirmDialog'
 import ErrorState from '../components/ErrorState'
-import MarkdownView from '../components/MarkdownView'
+import MarkdownView, { type CitationMetaHint } from '../components/MarkdownView'
 import PageHeader from '../components/PageHeader'
 import { useToast } from '../components/Toast'
 import { errorText } from '../lib/errors'
+import { formatCitationDisplayTitle, formatEvidenceSnippet } from '../lib/evidenceLabels'
+import { displayStockCode } from '../lib/stockCode'
 
 const BOUND_STARTER_QUESTIONS = [
   '这家公司的护城河未来 5 年会变宽还是变窄？',
@@ -65,12 +67,39 @@ function normalizeCitations(json: string | null | undefined): AskCitation[] {
   }
 }
 
+function formatAskError(payload: AskErrorPayload): string {
+  switch (payload.code) {
+    case 'PRICE_TIER_BLOCKED':
+      return payload.refunded
+        ? '本轮回复因涉及具体价格建议表述未保存，已自动退回 1 积分。'
+        : '本轮回复因涉及具体价格建议表述未保存。'
+    case 'LLM_UNAVAILABLE':
+      return '当前未配置可用的推理模型，请先前往「账号与设置」检查模型配置。'
+    case 'EMPTY_ANSWER':
+      return payload.refunded
+        ? '模型未返回有效内容，已自动退回本轮积分，请重试。'
+        : '模型未返回有效内容，请重试。'
+    case 'QUESTION_EMPTY':
+      return '请输入提问内容。'
+    default: {
+      const cleaned = (payload.message ?? '').replace(/^[A-Z0-9_]+\s*[:：]\s*/, '').trim()
+      const base = cleaned || '本轮回答未能完成，请稍后重试。'
+      return payload.refunded ? `${base}（已自动退回本轮积分）` : base
+    }
+  }
+}
+
 export default function AskDypPage() {
   const queryClient = useQueryClient()
   const confirm = useConfirm()
   const toast = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
   const conversationId = Number(searchParams.get('conversationId') ?? '0')
+  const paramStockId = Number(searchParams.get('stockId') ?? '0')
+  const paramMarket = searchParams.get('market') ?? ''
+  const paramSecid = searchParams.get('secid') ?? ''
+  const paramValuationId = searchParams.get('valuationId') ?? ''
+  const paramReportId = searchParams.get('reportId') ?? ''
   const defaultAiSource = useDefaultAiSource()
 
   const [question, setQuestion] = useState('')
@@ -80,11 +109,14 @@ export default function AskDypPage() {
   const [liveCitations, setLiveCitations] = useState<AskCitation[]>([])
   const [activeCitation, setActiveCitation] = useState<AskCitation | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [tokenNote, setTokenNote] = useState<string | null>(null)
   const [bindStockId, setBindStockId] = useState<number>(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const messagesRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
   const conversationsQuery = useQuery({ queryKey: ['ask-conversations'], queryFn: api.ask.list })
+  const limitsQuery = useQuery({ queryKey: ['system-limits'], queryFn: api.system.limits, staleTime: 5 * 60_000 })
+  const askUnitPoints = limitsQuery.data?.askDypPoints ?? 1
   const detailQuery = useQuery({
     queryKey: ['ask-detail', conversationId],
     queryFn: () => api.ask.detail(conversationId),
@@ -98,6 +130,58 @@ export default function AskDypPage() {
   const watchlist = watchlistQuery.data ?? []
   const messages: MessageView[] = detailQuery.data?.messages ?? []
   const context = detailQuery.data?.conversation
+
+  useEffect(() => {
+    if (conversationId > 0 || bindStockId > 0 || watchlist.length === 0) return
+    if (paramStockId > 0) {
+      const hit = watchlist.find((s) => s.id === paramStockId)
+      if (hit) {
+        setBindStockId(hit.id)
+        return
+      }
+    }
+    if (paramMarket && paramSecid) {
+      const hit = watchlist.find((s) => s.market === paramMarket && s.secid === paramSecid)
+      if (hit) {
+        setBindStockId(hit.id)
+      }
+    }
+  }, [conversationId, bindStockId, paramStockId, paramMarket, paramSecid, watchlist])
+
+  const linkedContextLabel = paramValuationId
+    ? `已关联估值 #${paramValuationId}`
+    : paramReportId
+      ? `已关联研报 #${paramReportId}`
+      : null
+
+  const buildCitationMaps = (cites: AskCitation[]) => {
+    const indexMap = new Map<string, number>()
+    const metaMap = new Map<string, CitationMetaHint>()
+    cites.forEach((cite) => {
+      if (!cite.chunkUid) return
+      if (!indexMap.has(cite.chunkUid)) {
+        indexMap.set(cite.chunkUid, indexMap.size + 1)
+      }
+      metaMap.set(cite.chunkUid, {
+        title: formatCitationDisplayTitle(cite),
+        sourceType: cite.chunkUid.startsWith('fund:')
+          ? 'FUNDAMENTALS'
+          : cite.chunkUid.startsWith('quote:')
+            ? 'QUOTE'
+            : undefined,
+      })
+    })
+    return { indexMap, metaMap }
+  }
+
+  const liveCitationMaps = useMemo(() => buildCitationMaps(liveCitations), [liveCitations])
+
+  const stopStreaming = () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setStreaming(false)
+    toast.info('已停止接收后续内容')
+  }
 
   const allCitations = useMemo(() => {
     const map = new Map<string, AskCitation>()
@@ -132,7 +216,9 @@ export default function AskDypPage() {
   }, [context, conversationId, bindStockId, watchlist])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    if (messagesRef.current !== null) {
+      messagesRef.current.scrollTop = messagesRef.current.scrollHeight
+    }
   }, [messages.length, draft, pendingQuestion])
 
   const selectConversation = (id: number) => {
@@ -147,7 +233,6 @@ export default function AskDypPage() {
     setLiveCitations([])
     setActiveCitation(null)
     setError(null)
-    setTokenNote(null)
   }
 
   const send = async (overrideQuestion?: string) => {
@@ -163,11 +248,9 @@ export default function AskDypPage() {
     setLiveCitations([])
     setActiveCitation(null)
     setError(null)
-    setTokenNote(null)
     setStreaming(true)
 
     let targetConversationId = conversationId
-    let completedOk = false
     try {
       if (targetConversationId <= 0) {
         const stock = watchlist.find((item) => item.id === bindStockId) ?? null
@@ -183,6 +266,8 @@ export default function AskDypPage() {
         setSearchParams(next, { replace: true })
       }
 
+      const controller = new AbortController()
+      abortRef.current = controller
       await streamAsk(
         targetConversationId,
         asked,
@@ -190,32 +275,40 @@ export default function AskDypPage() {
           onDelta: (text) => setDraft((current) => current + text),
           onCitation: (citation) => setLiveCitations((current) => [...current, citation]),
           onDone: (payload) => {
-            completedOk = true
             setDraft(payload.content)
-            setTokenNote(
-              `本轮 Token：输入 ${payload.promptTokens ?? '—'} / 输出 ${payload.completionTokens ?? '—'}`,
-            )
             setStreaming(false)
           },
           onError: (payload) => {
-            setError(
-              `${payload.code}：${payload.message}${payload.refunded ? '（本轮积分已幂等退回）' : ''}`,
-            )
+            setDraft('')
+            setLiveCitations([])
+            setActiveCitation(null)
+            const formatted = formatAskError(payload)
+            if (payload.code === 'PRICE_TIER_BLOCKED') {
+              toast.info(formatted)
+              setError(null)
+            } else {
+              setError(formatted)
+            }
             setStreaming(false)
           },
         },
         defaultAiSource,
+        controller.signal,
       )
     } catch (err) {
-      setError(errorText(err, '发送失败'))
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        // user clicked stop
+      } else {
+        setError(errorText(err, '发送失败'))
+      }
     } finally {
+      abortRef.current = null
       setStreaming(false)
       setPendingQuestion(null)
-      if (targetConversationId > 0 && completedOk) {
+      if (targetConversationId > 0) {
         await queryClient.refetchQueries({ queryKey: ['ask-detail', targetConversationId] })
         setDraft('')
-      } else if (targetConversationId > 0) {
-        void queryClient.invalidateQueries({ queryKey: ['ask-detail', targetConversationId] })
+        setLiveCitations([])
       }
       void queryClient.invalidateQueries({ queryKey: ['ask-conversations'] })
       void queryClient.invalidateQueries({ queryKey: ['points'] })
@@ -289,23 +382,17 @@ export default function AskDypPage() {
         }
       />
 
-      {error !== null && (
-        <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
-
-      <div className="grid min-w-0 gap-5 xl:grid-cols-[280px_1fr]">
+      <div className="grid min-w-0 gap-4 xl:h-[calc(100vh-11rem)] xl:min-h-[540px] xl:grid-cols-[268px_1fr]">
         {/* 左栏：历史对话列表 */}
-        <section className="card min-w-0 space-y-3 p-3.5">
-          <div className="flex items-center justify-between px-1">
+        <section className="card flex min-h-0 min-w-0 flex-col space-y-3 p-3.5">
+          <div className="flex shrink-0 items-center justify-between px-1">
             <h2 className="text-sm font-bold text-fg">对话历史</h2>
             <span className="num text-xs text-fg-muted">
               {(conversationsQuery.data ?? []).length} 条
             </span>
           </div>
 
-          <div className="max-h-[540px] space-y-1.5 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
             {conversationsQuery.isError && (
               <ErrorState
                 error={conversationsQuery.error}
@@ -331,7 +418,7 @@ export default function AskDypPage() {
                   <div className="mt-0.5 text-xs text-fg-muted">
                     {!conversation.contextMarket || !conversation.contextSecid
                       ? '自由理念'
-                      : `${conversation.contextMarket === 'A_SHARE' ? 'A股' : '港股'} ${conversation.contextSecid}`}{' '}
+                      : `${conversation.contextMarket === 'A_SHARE' ? 'A股' : '港股'} ${displayStockCode(conversation.contextSecid)}`}{' '}
                     · {conversation.messageCount} 条
                   </div>
                 </button>
@@ -346,32 +433,36 @@ export default function AskDypPage() {
         </section>
 
         {/* 右栏：开箱即聊对话区 */}
-        <section className="card flex min-h-[560px] min-w-0 flex-col overflow-hidden p-0">
+        <section className="card flex min-h-[520px] xl:min-h-0 min-w-0 flex-col overflow-hidden p-0">
           {/* 顶部上下文栏 */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5 sm:flex-nowrap">
             {conversationId > 0 ? (
               <>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-bold text-fg">{context?.title ?? '对话中'}</div>
-                  <div className="text-xs text-fg-muted">
-                    上下文：
-                    {context?.contextMarket
-                      ? `@${matchedContextStock?.name ?? context.contextSecid} (${context.contextMarket === 'A_SHARE' ? 'A股' : '港股'} ${context.contextSecid})`
-                      : '自由理念问答'}
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+                    <span>
+                      {context?.contextMarket
+                        ? `@${matchedContextStock?.name ?? displayStockCode(context.contextSecid)} (${context.contextMarket === 'A_SHARE' ? 'A股' : '港股'})`
+                        : '自由理念问答'}
+                    </span>
+                    {linkedContextLabel && (
+                      <span className="pill bg-ai-bg text-[10px] text-ai">{linkedContextLabel}</span>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   {matchedContextStock !== null && (
                     <Link
                       to={`/valuation?stocks=${matchedContextStock.id}`}
-                      className="btn-ghost min-h-[30px] px-2.5 py-1 text-xs"
+                      className="btn-ghost min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
                     >
                       去 AI 估值
                     </Link>
                   )}
                   <button
                     type="button"
-                    className="btn-danger min-h-[30px] px-2.5 py-1 text-xs"
+                    className="btn-danger min-h-[30px] whitespace-nowrap px-2.5 py-1 text-xs"
                     onClick={() => void removeConversation()}
                   >
                     删除会话
@@ -393,31 +484,68 @@ export default function AskDypPage() {
                   >
                     自由理念
                   </button>
-                  {watchlist.slice(0, 6).map((stock) => (
-                    <button
-                      key={stock.id}
-                      type="button"
-                      onClick={() => setBindStockId(stock.id)}
-                      className={`rounded-full border px-2.5 py-1 transition ${
-                        bindStockId === stock.id
-                          ? 'border-ai bg-ai-bg font-semibold text-ai'
-                          : 'border-line bg-panel text-fg-muted hover:text-fg'
-                      }`}
+                  {(() => {
+                    const top = watchlist.slice(0, 6)
+                    const active = bindStockId > 0 ? watchlist.find((s) => s.id === bindStockId) : undefined
+                    const visible = active && !top.some((s) => s.id === active.id) ? [active, ...top.slice(0, 5)] : top
+                    return visible.map((stock) => (
+                      <button
+                        key={stock.id}
+                        type="button"
+                        onClick={() => setBindStockId(stock.id)}
+                        className={`rounded-full border px-2.5 py-1 transition ${
+                          bindStockId === stock.id
+                            ? 'border-ai bg-ai-bg font-semibold text-ai'
+                            : 'border-line bg-panel text-fg-muted hover:text-fg'
+                        }`}
+                      >
+                        @{stock.name}
+                        {stock.market === 'HK_STOCK' ? '(H)' : ''}
+                      </button>
+                    ))
+                  })()}
+                  {watchlist.length > 6 && (
+                    <select
+                      className="input !w-auto !py-1 !text-xs"
+                      aria-label="选择更多自选标的"
+                      value={bindStockId || ''}
+                      onChange={(e) => setBindStockId(Number(e.target.value) || 0)}
                     >
-                      @{stock.name}
-                      {stock.market === 'HK_STOCK' ? '(H)' : ''}
-                    </button>
-                  ))}
+                      <option value="">更多自选…</option>
+                      {watchlist.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.market === 'HK_STOCK' ? '港股' : 'A股'})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {linkedContextLabel && (
+                    <span className="pill bg-ai-bg text-[10px] text-ai">{linkedContextLabel}</span>
+                  )}
                 </div>
-                <span className="text-xs text-fg-muted">
-                  {defaultAiSource === 'BYOK' ? '自有模型 · 免积分' : '站内积分计费'}
+                <span className="shrink-0 whitespace-nowrap text-xs text-fg-muted">
+                  {defaultAiSource === 'BYOK' ? '自有模型 · 0 积分/轮' : `${askUnitPoints} 积分/轮 · 失败自动退回`}
                 </span>
               </div>
             )}
           </div>
 
+          {error !== null && (
+            <div className="flex items-start justify-between gap-2 border-b border-danger/25 bg-danger/10 px-4 py-2 text-xs text-danger">
+              <span>{error}</span>
+              <button
+                type="button"
+                className="shrink-0 opacity-70 hover:opacity-100"
+                onClick={() => setError(null)}
+                aria-label="关闭错误提示"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {/* 消息流 */}
-          <div className="flex-1 space-y-4 overflow-y-auto p-4 max-h-[440px]">
+          <div ref={messagesRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
             {conversationId > 0 && detailQuery.isError && (
               <ErrorState
                 error={detailQuery.error}
@@ -450,8 +578,32 @@ export default function AskDypPage() {
               </div>
             )}
 
-            {messages.map((item) => {
+            {messages.map((item, idx) => {
+              if (item.role === 'SYSTEM') {
+                const prevUser =
+                  idx > 0 && messages[idx - 1]?.role === 'USER' ? messages[idx - 1] : null
+                return (
+                  <div
+                    key={item.id}
+                    className="mr-auto max-w-full sm:max-w-[92%] rounded-2xl border border-warning/35 bg-warning/10 px-4 py-3 text-xs text-fg"
+                  >
+                    <div className="leading-relaxed">{item.contentMd}</div>
+                    {prevUser !== null && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          className="font-medium text-ai hover:underline"
+                          onClick={() => setQuestion(prevUser.contentMd)}
+                        >
+                          重新编辑提问
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              }
               const msgCites = normalizeCitations(item.citationsJson)
+              const { indexMap: msgIndexMap, metaMap: msgMetaMap } = buildCitationMaps(msgCites)
               return (
                 <div
                   key={item.id}
@@ -466,32 +618,33 @@ export default function AskDypPage() {
                   ) : (
                     <MarkdownView
                       content={item.contentMd}
+                      citationIndexMap={msgIndexMap}
+                      citationMetaMap={msgMetaMap}
                       onCitationClick={handleCitationClick}
                     />
                   )}
                   {item.role === 'ASSISTANT' && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2 text-xs text-fg-muted">
                       <span className="num">
-                        Token {item.promptTokens ?? '—'} / {item.completionTokens ?? '—'} ·{' '}
-                        {item.modelName ?? '—'}
+                        Token {item.promptTokens ?? '—'} / {item.completionTokens ?? '—'}
                       </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {msgCites.map((cite, idx) =>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {msgCites.map((cite, cIdx) =>
                           cite.chunkUid ? (
                             <button
-                              key={`${item.id}-${cite.chunkUid}-${idx}`}
+                              key={`${item.id}-${cite.chunkUid}-${cIdx}`}
                               type="button"
                               onClick={() => handleCitationClick(cite.chunkUid!)}
-                              className="max-w-[200px] truncate rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 font-mono text-[11px] text-ai hover:brightness-95"
-                              title={cite.title ?? cite.chunkUid}
+                              className="max-w-[200px] truncate rounded border border-ai-border bg-ai-bg px-1.5 py-0.5 text-[11px] text-ai hover:brightness-95"
+                              title={formatCitationDisplayTitle(cite, cIdx)}
                             >
-                              [{cite.chunkUid}]
+                              [{cIdx + 1}] {formatCitationDisplayTitle(cite, cIdx)}
                             </button>
                           ) : null,
                         )}
                         <button
                           type="button"
-                          className="font-medium text-ai hover:underline"
+                          className="font-medium text-ai hover:underline whitespace-nowrap"
                           onClick={() => void archive(item.id)}
                         >
                           转存成果库
@@ -499,7 +652,7 @@ export default function AskDypPage() {
                         {matchedContextStock !== null && (
                           <Link
                             to={`/valuation?stocks=${matchedContextStock.id}`}
-                            className="hover:text-fg hover:underline"
+                            className="whitespace-nowrap hover:text-fg hover:underline"
                           >
                             去 AI 估值
                           </Link>
@@ -519,7 +672,13 @@ export default function AskDypPage() {
 
             {draft !== '' && (
               <div className="mr-auto max-w-[92%] rounded-2xl border border-line bg-surface px-4 py-3 text-sm text-fg">
-                <MarkdownView content={draft} onCitationClick={handleCitationClick} />
+                <MarkdownView
+                  content={draft}
+                  citationIndexMap={liveCitationMaps.indexMap}
+                  citationMetaMap={liveCitationMaps.metaMap}
+                  streaming={streaming}
+                  onCitationClick={handleCitationClick}
+                />
                 {streaming && <div className="mt-2 text-xs text-ai">正在流式生成回答…</div>}
               </div>
             )}
@@ -528,18 +687,18 @@ export default function AskDypPage() {
               <div className="rounded-xl border border-ai-border bg-ai-bg p-3.5 text-xs space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-ai">
-                    [{activeCitation.chunkUid ?? 'citation'}] · {activeCitation.title ?? '引用来源'}
+                    {formatCitationDisplayTitle(activeCitation)}
                   </span>
                   <button
                     type="button"
-                    className="text-ai underline"
+                    className="shrink-0 whitespace-nowrap text-ai underline"
                     onClick={() => setActiveCitation(null)}
                   >
                     收起
                   </button>
                 </div>
                 {activeCitation.snippet !== null && (
-                  <p className="leading-relaxed text-fg">{activeCitation.snippet}</p>
+                  <p className="leading-relaxed text-fg">{formatEvidenceSnippet(activeCitation.snippet)}</p>
                 )}
                 {activeCitation.sourceUrl !== null && (
                   <a
@@ -550,6 +709,12 @@ export default function AskDypPage() {
                   >
                     打开原始链接 →
                   </a>
+                )}
+                {activeCitation.chunkUid && (
+                  <details className="text-[10px] text-fg-muted">
+                    <summary className="cursor-pointer select-none hover:text-fg">技术编号</summary>
+                    <div className="mt-0.5 break-all font-mono">{activeCitation.chunkUid}</div>
+                  </details>
                 )}
               </div>
             )}
@@ -563,9 +728,9 @@ export default function AskDypPage() {
                       key={`${cite.chunkUid ?? index}`}
                       type="button"
                       onClick={() => setActiveCitation(cite)}
-                      className="max-w-full truncate rounded border border-ai-border bg-ai-bg px-2 py-0.5 font-mono text-ai hover:brightness-95"
+                      className="max-w-full truncate rounded border border-ai-border bg-ai-bg px-2 py-0.5 text-ai hover:brightness-95"
                     >
-                      [{cite.chunkUid ?? `证据 ${index + 1}`}]
+                      [{index + 1}] {formatCitationDisplayTitle(cite, index)}
                     </button>
                   ))}
                 </div>
@@ -576,13 +741,10 @@ export default function AskDypPage() {
           </div>
 
           {/* 底部输入栏 */}
-          <div className="border-t border-line bg-panel p-3.5 space-y-2">
-            {tokenNote !== null && (
-              <div className="num text-xs text-fg-muted">{tokenNote}</div>
-            )}
-            <div className="flex gap-2">
+          <div className="shrink-0 border-t border-line bg-panel p-3 space-y-1.5">
+            <div className="flex items-end gap-2">
               <textarea
-                className="input min-h-[56px] max-h-32 resize-y py-2"
+                className="input min-h-[52px] max-h-28 resize-y py-2"
                 value={question}
                 placeholder={
                   matchedContextStock
@@ -597,14 +759,29 @@ export default function AskDypPage() {
                   }
                 }}
               />
-              <button
-                type="button"
-                className="btn-primary shrink-0 self-end"
-                disabled={streaming || question.trim() === ''}
-                onClick={() => void send()}
-              >
-                {streaming ? '生成中…' : '发送提问'}
-              </button>
+              {streaming ? (
+                <button
+                  type="button"
+                  className="btn-danger shrink-0 whitespace-nowrap"
+                  onClick={stopStreaming}
+                >
+                  停止生成
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-primary shrink-0 whitespace-nowrap"
+                  disabled={question.trim() === ''}
+                  onClick={() => void send()}
+                >
+                  {defaultAiSource === 'BYOK' ? '发送（0 积分）' : `发送（${askUnitPoints} 积分）`}
+                </button>
+              )}
+            </div>
+            <div className="text-[11px] text-fg-muted">
+              {defaultAiSource === 'BYOK'
+                ? '使用自有模型密钥，本轮免扣积分。'
+                : `每轮消耗 ${askUnitPoints} 积分，失败或未保存自动退回。`}
             </div>
           </div>
         </section>

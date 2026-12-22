@@ -37,7 +37,7 @@ def build_query_plan(task: dict[str, Any], mode: Any = None, max_queries: int | 
     else:
         queries = [
             f"{label} 最新财报 营收 净利润 现金流",
-            f"{label} 估值 PE PB 股息率 同业对比",
+            f"{label} 盈利预测 一致预期 估值 同业对比",
             f"{label} 公告 分红 回购 增持 减持",
             f"{label} 行业 竞争 格局 风险",
         ]

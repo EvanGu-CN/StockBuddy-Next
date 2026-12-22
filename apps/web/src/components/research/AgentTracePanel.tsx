@@ -22,6 +22,25 @@ function parseTrace(raw: string | null | undefined): AgentTrace | null {
   }
 }
 
+const ROLE_STATUS_LABELS: Record<string, string> = {
+  OK: '完成',
+  DEGRADED: '降级',
+  CANCELLED: '已取消',
+  ERROR: '失败',
+  FAILED: '失败',
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  financial_snapshot: '财报快照',
+  quote_snapshot: '实时行情',
+  announcements: '公司公告',
+  dividend_history: '分红记录',
+  fx_rate: '参考汇率',
+  rag_search: '内部资料检索',
+  web_search: '联网搜索',
+  fetch_url: '网页抓取',
+}
+
 function statusClass(status: string): string {
   if (status === 'OK') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
   if (status === 'DEGRADED') return 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
@@ -38,13 +57,11 @@ function RoleCard({ role }: { role: AgentRoleTrace }) {
     <div className="rounded-lg border border-line bg-panel px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-semibold text-fg">{role.title}</div>
-        <span className={`pill ${statusClass(role.status)}`}>{role.status}</span>
+        <span className={`pill ${statusClass(role.status)}`}>{ROLE_STATUS_LABELS[role.status] ?? role.status}</span>
       </div>
       <div className="num mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-fg-muted">
         <span>{role.rounds ?? 0} 轮</span>
-        <span>{role.toolCalls ?? 0} 次工具</span>
-        <span>{(role.promptTokens ?? 0) + (role.completionTokens ?? 0)} tokens</span>
-        <span>{role.elapsedMs ?? 0} ms</span>
+        <span>{role.toolCalls ?? 0} 次检索</span>
         <span>{citations.length} 条引用</span>
         {role.fallback === true ? (
           <span className="font-medium text-amber-700 dark:text-amber-300">规则回退</span>
@@ -67,7 +84,7 @@ function RoleCard({ role }: { role: AgentRoleTrace }) {
               }`}
               title={step.error ?? step.query ?? ''}
             >
-              {step.tool} · {step.status} · {step.items} 条
+              {TOOL_LABELS[step.tool] ?? step.tool} · {ROLE_STATUS_LABELS[step.status] ?? step.status} · {step.items} 条
             </span>
           ))}
         </div>
@@ -130,7 +147,7 @@ export default function AgentTracePanel({ traceJson }: { traceJson?: string | nu
         <span>支持角色 {supportedRoles.join('、') || '—'}</span>
         <span>未支持 {droppedRoles.join('、') || '无'}</span>
         <span>非法引用 {trace.arbitration.invalidCitations}</span>
-        <span>总耗时 {trace.elapsedMs} ms</span>
+        <span>总耗时 {(trace.elapsedMs / 1000).toFixed(1)}s</span>
       </div>
       {hasRemainingGaps && (
         remainingGaps.length > 0 ? (

@@ -69,6 +69,7 @@ class Settings:
     multi_agent_worker_token_budget: int
     multi_agent_overall_timeout_seconds: float
     llm_valuation_stage1_max_tokens: int | None
+    llm_valuation_stage1_thinking: bool
     llm_valuation_stage2_max_tokens: int | None
     llm_holding_health_max_tokens: int | None
     llm_ask_max_tokens: int | None
@@ -130,7 +131,8 @@ def _build() -> Settings:
         multi_agent_tool_timeout_seconds=_float("MULTI_AGENT_TOOL_TIMEOUT_SECONDS", 15.0),
         multi_agent_worker_token_budget=max(0, _int("MULTI_AGENT_WORKER_TOKEN_BUDGET", 24000)),
         multi_agent_overall_timeout_seconds=_float("MULTI_AGENT_OVERALL_TIMEOUT_SECONDS", 180.0),
-        llm_valuation_stage1_max_tokens=_opt_max_tokens("LLM_VALUATION_STAGE1_MAX_TOKENS", 4096),
+        llm_valuation_stage1_max_tokens=_opt_max_tokens("LLM_VALUATION_STAGE1_MAX_TOKENS", 8192),
+        llm_valuation_stage1_thinking=os.getenv("LLM_VALUATION_STAGE1_THINKING", "0") == "1",
         llm_valuation_stage2_max_tokens=_opt_max_tokens("LLM_VALUATION_STAGE2_MAX_TOKENS", 2048),
         llm_holding_health_max_tokens=_opt_max_tokens("LLM_HOLDING_HEALTH_MAX_TOKENS", 2048),
         llm_ask_max_tokens=_opt_max_tokens("LLM_ASK_MAX_TOKENS", 4096),

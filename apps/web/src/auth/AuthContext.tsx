@@ -1,19 +1,42 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError, api, clearToken, setToken } from '../api/client'
 import type { AuthUser } from '../api/types'
+
+const SESSION_ACTIVE_KEY = 'sb2_session_active'
+
+function readSessionActive(): boolean {
+  try {
+    return sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeSessionActive(active: boolean): void {
+  try {
+    if (active) {
+      sessionStorage.setItem(SESSION_ACTIVE_KEY, '1')
+    } else {
+      sessionStorage.removeItem(SESSION_ACTIVE_KEY)
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
 
 interface AuthContextValue {
   user: AuthUser | null
   loading: boolean
   /** 登录态校验（/auth/me）失败但不是 401：保留凭证，页面展示错误态与重试。 */
   restoreError: unknown | null
-  /** 会话因 401 失效（此前确实持有 token），登录页据此提示原因。 */
+  /** 会话因 401 失效（当前会话确实处于已登录状态），登录页据此提示原因。 */
   sessionExpired: boolean
   login: (username: string, password: string) => Promise<void>
   register: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
   retryRestore: () => void
+  clearSessionExpired: () => void
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -25,6 +48,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [restoreError, setRestoreError] = useState<unknown | null>(null)
   const [sessionExpired, setSessionExpired] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const hadSessionRef = useRef(readSessionActive())
+
+  useEffect(() => {
+    if (user !== null) {
+      hadSessionRef.current = true
+      writeSessionActive(true)
+    }
+  }, [user])
 
   useEffect(() => {
     let active = true
@@ -33,7 +64,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     api.auth
       .me()
       .then((me) => {
-        if (active) setUser(me)
+        if (active) {
+          hadSessionRef.current = true
+          writeSessionActive(true)
+          setUser(me)
+        }
       })
       .catch((err: unknown) => {
         if (!active) {
@@ -57,8 +92,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onExpired = (event: Event) => {
       const hadToken = (event as CustomEvent<{ hadToken?: boolean }>).detail?.hadToken === true
+      const hadActiveSession = hadSessionRef.current || readSessionActive()
+      hadSessionRef.current = false
+      writeSessionActive(false)
       setUser(null)
-      setSessionExpired(hadToken)
+      setSessionExpired(hadToken && hadActiveSession)
       // 会话失效后必须清空查询缓存：积分、自选、估值等均为用户私有数据，
       // 不能在下一个账号登录后命中上一个账号的缓存。
       queryClient.clear()
@@ -68,6 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient])
 
   const retryRestore = useCallback(() => setAttempt((value) => value + 1), [])
+  const clearSessionExpired = useCallback(() => setSessionExpired(false), [])
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -76,9 +115,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       restoreError,
       sessionExpired,
       retryRestore,
+      clearSessionExpired,
       login: async (username, password) => {
         const result = await api.auth.login(username, password)
         setToken(result.token)
+        hadSessionRef.current = true
+        writeSessionActive(true)
         setUser(result.user)
         setSessionExpired(false)
         setRestoreError(null)
@@ -86,6 +128,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       register: async (username, password) => {
         const result = await api.auth.register(username, password)
         setToken(result.token)
+        hadSessionRef.current = true
+        writeSessionActive(true)
         setUser(result.user)
         setSessionExpired(false)
         setRestoreError(null)
@@ -95,13 +139,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await api.auth.logout()
         } finally {
           clearToken()
+          hadSessionRef.current = false
+          writeSessionActive(false)
           setUser(null)
           setSessionExpired(false)
           queryClient.clear()
         }
       },
     }),
-    [user, loading, restoreError, sessionExpired, retryRestore, queryClient],
+    [user, loading, restoreError, sessionExpired, retryRestore, clearSessionExpired, queryClient],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -145,7 +145,8 @@ async def test_quote_snapshot_is_read_only_context():
     await _collect(runner, _request())
 
     user_message = llm.messages[0][-1]["content"]
-    assert "last=58.32" in user_message
+    assert "现价=58.32" in user_message
+    assert "[quote:A_SHARE:1.601318:2026-12-04]" in user_message
     assert "只读行情快照" in user_message
 
 
@@ -293,8 +294,55 @@ async def test_bound_ask_injects_fundamentals_snapshot_while_unbound_skips_it():
     assert bound_events[0]["event"] == "citation"
     assert bound_events[0]["data"]["chunkUid"] == "fund:A_SHARE:1.600519:2026-09-30"
     assert "已披露财报快照" in llm.messages[0][-1]["content"]
-    assert "133284000000" in llm.messages[0][-1]["content"]
+    assert "1,332.84亿" in llm.messages[0][-1]["content"]
 
     unbound_events = await _collect(runner, _request(market=None, secid=None))
     assert len(fundamentals.calls) == 1
     assert unbound_events[-1]["event"] == "done"
+
+
+async def test_rebuttal_and_disclaimers_quoting_user_prices_are_allowed():
+    rebuttal = AskDypRunner(
+        _FakeRetriever(HITS),
+        _FakeLLM(["我不认领 75.60 元这个目标价，它只是黑箱输出，我不为它背书。"]),
+    )
+    events = await _collect(
+        rebuttal,
+        _request(question="系统算出的 75.60 元凭什么不是 40 元？"),
+    )
+    assert events[-1]["event"] == "done"
+    assert "75.60" in events[-1]["data"]["content"]
+
+    compare = AskDypRunner(
+        _FakeRetriever(HITS),
+        _FakeLLM(["针对你提到的买1档 55 元和现价 53.8 元，我无法证明 53.8 元比 55 元更安全，也不能给出加仓建议。"]),
+    )
+    compare_events = await _collect(
+        compare,
+        _request(question="结合买1档 55 元和现价 53.8 元，现在应该加仓吗？"),
+    )
+    assert compare_events[-1]["event"] == "done"
+
+
+async def test_echoing_user_price_with_recommendation_or_adversative_is_still_blocked():
+    recommended = AskDypRunner(
+        _FakeRetriever(HITS),
+        _FakeLLM(["你提到的买1档 55 元很有吸引力，建议在 55 元直接加仓。"]),
+    )
+    rec_events = await _collect(
+        recommended,
+        _request(question="结合买1档 55 元现在应该加仓吗？"),
+    )
+    assert rec_events[-1]["event"] == "error"
+    assert rec_events[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"
+
+    mixed = AskDypRunner(
+        _FakeRetriever(HITS),
+        _FakeLLM(["我不认领系统 75.60 元目标价，但建议买入价 45 元。"]),
+    )
+    mixed_events = await _collect(
+        mixed,
+        _request(question="系统算出的 75.60 元合理吗？"),
+    )
+    assert mixed_events[-1]["event"] == "error"
+    assert mixed_events[-1]["data"]["code"] == "PRICE_TIER_BLOCKED"

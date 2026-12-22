@@ -215,6 +215,9 @@ public class KlineService {
             if (node == null) {
                 return objectMapper.createArrayNode();
             }
+            if (node.isArray()) {
+                return node;
+            }
             JsonNode scenarios = node.path("scenarios");
             return scenarios.isArray() ? scenarios : objectMapper.createArrayNode();
         } catch (Exception ex) {

@@ -51,20 +51,24 @@ function authErrorText(error: unknown): string {
 }
 
 export default function LoginPage() {
-  const { login, register } = useAuth()
+  const { login, register, clearSessionExpired } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const location = useLocation()
-  const expired = (location.state as { expired?: boolean } | null)?.expired === true
+  const expiredFromState = (location.state as { expired?: boolean } | null)?.expired === true
 
+  const [expiredDismissed, setExpiredDismissed] = useState(false)
   const [mode, setMode] = useState<Mode>('login')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [touched, setTouched] = useState<Record<Field, boolean>>({ username: false, password: false })
   const [attempted, setAttempted] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+
+  const expired = expiredFromState && !expiredDismissed
 
   const errors = useMemo(() => validateCredentials(username, password), [username, password])
   const visibleError = (field: Field): string | undefined =>
@@ -76,6 +80,9 @@ export default function LoginPage() {
     }
     setMode(next)
     setPassword('')
+    setShowPassword(false)
+    setExpiredDismissed(true)
+    clearSessionExpired()
     setTouched({ username: false, password: false })
     setAttempted(false)
     setFormError(null)
@@ -141,14 +148,14 @@ export default function LoginPage() {
               与可追溯 AI 估值证据链
             </h1>
             <p className="mt-4 max-w-md text-sm leading-relaxed text-fg-muted">
-              A 股与港股实体严格隔离，1~5 档执行计划保留休眠价不擦除；两阶段取证估值、多 Agent 协作研报与持仓账本一站闭环。
+              A 股与港股独立管理，1~5 档买卖计划灵活启停并保留历史价位；AI 估值、深度研报与持仓账本一站闭环。
             </p>
           </div>
           <div className="grid grid-cols-3 gap-3 text-center">
             {[
-              ['A / H', '实体严格分离'],
-              ['3 + 1', '多 Agent 协作'],
-              ['RAG', '证据逐条溯源'],
+              ['A / H', '双市场独立核算'],
+              ['多视角', '深度协作研报'],
+              ['可追溯', '财报与公告原文'],
             ].map(([title, hint]) => (
               <div key={title} className="rounded-xl border border-line bg-panel p-4">
                 <div className="text-lg font-bold text-ai">{title}</div>
@@ -165,8 +172,19 @@ export default function LoginPage() {
           </div>
 
           {expired && (
-            <div className="mb-4 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
-              登录已失效（凭证过期或被服务端拒绝），请重新登录后继续。当前页面地址仍保留在浏览器历史中。
+            <div className="mb-4 flex items-start justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+              <span>登录已失效（凭证过期或被服务端拒绝），请重新登录后继续。</span>
+              <button
+                type="button"
+                aria-label="关闭提示"
+                className="shrink-0 opacity-70 hover:opacity-100"
+                onClick={() => {
+                  setExpiredDismissed(true)
+                  clearSessionExpired()
+                }}
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -215,19 +233,42 @@ export default function LoginPage() {
           <label className="label" htmlFor="login-password">
             密码
           </label>
-          <input
-            id="login-password"
-            className={`${inputClass('password')} ${visibleError('password') === undefined ? 'mb-5' : ''}`}
-            type="password"
-            value={password}
-            disabled={submitting}
-            onChange={(event) => setPassword(event.target.value)}
-            onBlur={() => setTouched((current) => ({ ...current, password: true }))}
-            placeholder="6–64 位"
-            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            aria-invalid={visibleError('password') !== undefined}
-            aria-describedby={visibleError('password') !== undefined ? 'login-password-error' : undefined}
-          />
+          <div className={`relative ${visibleError('password') === undefined ? 'mb-5' : ''}`}>
+            <input
+              id="login-password"
+              className={`${inputClass('password')} pr-10`}
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              disabled={submitting}
+              onChange={(event) => setPassword(event.target.value)}
+              onBlur={() => setTouched((current) => ({ ...current, password: true }))}
+              placeholder="6–64 位"
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              aria-invalid={visibleError('password') !== undefined}
+              aria-describedby={visibleError('password') !== undefined ? 'login-password-error' : undefined}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((value) => !value)}
+              aria-label={showPassword ? '隐藏密码' : '显示密码'}
+              aria-pressed={showPassword}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-fg-muted transition hover:text-fg"
+            >
+              {showPassword ? (
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+                  <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+                  <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+                  <line x1="2" y1="2" x2="22" y2="22" />
+                </svg>
+              ) : (
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              )}
+            </button>
+          </div>
           {visibleError('password') !== undefined && (
             <p id="login-password-error" className="mb-5 mt-1 text-xs text-danger">
               {visibleError('password')}
@@ -258,7 +299,7 @@ export default function LoginPage() {
 
           <p className="mt-4 text-center text-xs text-fg-muted">
             {mode === 'login'
-              ? '支持刷新自动保持登录态；退出时自动清理私有缓存'
+              ? '支持刷新页面自动保持登录状态；退出登录后即时清理本机账户数据'
               : '密码仅在服务端加密保存；注册后默认进入工作台'}
           </p>
         </form>

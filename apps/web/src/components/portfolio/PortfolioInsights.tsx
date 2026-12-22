@@ -6,11 +6,12 @@ import type {
   HoldingTransaction,
   Stock,
 } from '../../api/types'
-import { EMPTY, formatMoney, trendClass } from '../../lib/format'
+import { EMPTY, formatMoney, formatNumber, trendClass } from '../../lib/format'
 
 export interface PortfolioInsightsProps {
   holdings: Holding[]
   stockByKey: Map<string, Stock>
+  summaryQuotes?: Record<string, number> | null
   transactions: HoldingTransaction[]
   summaries: CurrencySummary[]
 }
@@ -23,6 +24,7 @@ const CURRENCY_TITLES: Record<Currency, string> = {
 export default function PortfolioInsights({
   holdings,
   stockByKey,
+  summaryQuotes,
   transactions,
   summaries,
 }: PortfolioInsightsProps) {
@@ -40,12 +42,16 @@ export default function PortfolioInsights({
         const txList = transactions.filter((tx) => tx.currency === currency)
 
         const rows = list.map((holding) => {
-          const matched = stockByKey.get(`${holding.market}:${holding.secid}`)
+          const key = `${holding.market}:${holding.secid}`
+          const fromSummary = summaryQuotes?.[key]
+          const matched = stockByKey.get(key)
           const rawLast = matched?.quote?.last
           const livePrice =
-            rawLast !== null && rawLast !== undefined && Number.isFinite(Number(rawLast))
-              ? Number(rawLast)
-              : null
+            typeof fromSummary === 'number' && Number.isFinite(fromSummary) && fromSummary > 0
+              ? fromSummary
+              : rawLast !== null && rawLast !== undefined && Number.isFinite(Number(rawLast))
+                ? Number(rawLast)
+                : null
           const marketValue = livePrice !== null ? livePrice * holding.quantity : holding.costValue
           const pnl = livePrice !== null ? (livePrice - holding.averageCost) * holding.quantity : null
           return {
@@ -94,7 +100,7 @@ export default function PortfolioInsights({
         }
       })
       .filter((bucket) => bucket.rows.length > 0 || (bucket.summary?.cash ?? 0) > 0)
-  }, [activeHoldings, stockByKey, transactions, summaries])
+  }, [activeHoldings, stockByKey, summaryQuotes, transactions, summaries])
 
   if (byCurrency.length === 0) {
     return (
@@ -150,7 +156,7 @@ export default function PortfolioInsights({
                         <div className="h-2.5 w-full overflow-hidden rounded bg-surface">
                           {pnl !== null && (
                             <div
-                              className={`h-full rounded ${pnl >= 0 ? 'bg-up' : 'bg-down'}`}
+                              className={`h-full rounded ${pnl > 0 ? 'bg-up' : pnl < 0 ? 'bg-down' : 'bg-line'}`}
                               style={{ width: `${widthPct}%` }}
                             />
                           )}
@@ -166,8 +172,11 @@ export default function PortfolioInsights({
             <div className="card space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-fg">持仓集中度与权重分布</h3>
-                <span className="num text-xs text-fg-muted">
-                  HHI {(bucket.hhi * 100).toFixed(0)} ·{' '}
+                <span
+                  className="num text-xs text-fg-muted"
+                  title="赫芬达尔指数（0–10,000），单一持仓为 10,000，数值越低越分散"
+                >
+                  HHI {formatNumber(Math.round(bucket.hhi * 10000), 0)} ·{' '}
                   {bucket.hhi >= 0.45 ? '高度集中' : bucket.hhi >= 0.25 ? '适中' : '较分散'}
                 </span>
               </div>

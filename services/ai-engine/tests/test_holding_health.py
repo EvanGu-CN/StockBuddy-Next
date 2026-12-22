@@ -72,7 +72,10 @@ async def test_report_contains_concentration_and_six_steps():
     ]
     report = result["result"]["reportMarkdown"]
     assert "持仓体检报告" in report
+    assert "生成时间：2026/12/04 10:00" in report
     assert "Top1" in report
+    assert "HHI 5,012" in report
+    assert "1,000.00" in report
     assert "币种暴露" in report
     assert "中国平安" in report
     # no invented target price anywhere in the report

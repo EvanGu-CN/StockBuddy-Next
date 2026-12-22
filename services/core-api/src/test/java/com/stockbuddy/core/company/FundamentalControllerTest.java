@@ -185,7 +185,10 @@ class FundamentalControllerTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.currency").value("HKD"))
-                .andExpect(jsonPath("$.data.latest.currency").value("CNY"));
+                .andExpect(jsonPath("$.data.latest.currency").value("CNY"))
+                .andExpect(jsonPath("$.data.summary[0].unit").value("CNY"))
+                .andExpect(jsonPath("$.data.summary[1].unit").value("CNY"))
+                .andExpect(jsonPath("$.data.summary[3].unit").value("CNY"));
     }
 
     @Test

@@ -1,5 +1,5 @@
 import echarts, { type EChartsType } from '../lib/echarts'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { KlineSeries } from '../api/types'
 import { useTheme } from '../lib/theme'
 
@@ -79,6 +79,40 @@ export default function ValuationChart({
           .filter((point) => toNumber(point.open) !== null && toNumber(point.close) !== null)
           .map((point) => point.date)
   const band = kline?.overlay?.valuation ?? null
+  const [showBuy, setShowBuy] = useState(true)
+  const [showSell, setShowSell] = useState(true)
+  const [showAi, setShowAi] = useState(true)
+  const [fitAllLevels, setFitAllLevels] = useState(false)
+
+  const offCanvasLevels = useMemo(() => {
+    if (kline === null || kline.points.length === 0) return { above: [] as string[], below: [] as string[] }
+    const lows = kline.points.map((p) => toNumber(p.low)).filter((v): v is number => v !== null)
+    const highs = kline.points.map((p) => toNumber(p.high)).filter((v): v is number => v !== null)
+    if (lows.length === 0 || highs.length === 0) return { above: [], below: [] }
+    const cMin = Math.min(...lows)
+    const cMax = Math.max(...highs)
+    const pad = Math.max((cMax - cMin) * 0.12, 0.01)
+    const yLo = cMin - pad
+    const yHi = cMax + pad
+    if (fitAllLevels) return { above: [], below: [] }
+    const above: string[] = []
+    const below: string[] = []
+    if (showSell) {
+      for (const l of kline.overlay?.sellLevels ?? []) {
+        const v = toNumber(l.price)
+        if (v !== null && v > yHi) above.push(`卖${l.tier} ${formatPrice(l.price)} ↑`)
+        if (v !== null && v < yLo) below.push(`卖${l.tier} ${formatPrice(l.price)} ↓`)
+      }
+    }
+    if (showBuy) {
+      for (const l of kline.overlay?.buyLevels ?? []) {
+        const v = toNumber(l.price)
+        if (v !== null && v < yLo) below.push(`买${l.tier} ${formatPrice(l.price)} ↓`)
+        if (v !== null && v > yHi) above.push(`买${l.tier} ${formatPrice(l.price)} ↑`)
+      }
+    }
+    return { above, below }
+  }, [kline, showBuy, showSell, fitAllLevels])
 
   useEffect(() => {
     const element = ref.current
@@ -121,37 +155,92 @@ export default function ValuationChart({
       ])
 
       const overlay = kline.overlay
-      const bandLow = toNumber(band?.low)
-      const bandHigh = toNumber(band?.high)
-      const weighted = toNumber(band?.weightedValue)
+      const bandLow = showAi ? toNumber(band?.low) : null
+      const bandHigh = showAi ? toNumber(band?.high) : null
+      const weighted = showAi ? toNumber(band?.weightedValue) : null
 
-      const ladderLines = [
-        ...(overlay?.buyLevels ?? []).map((level) => ({
-          yAxis: toNumber(level.price) ?? 0,
-          lineStyle: { color: DOWN_COLOR, type: 'dashed' as const, width: 1, opacity: 0.9 },
-          label: {
-            formatter: `买${level.tier} ${formatPrice(level.price)}`,
-            color: DOWN_COLOR,
-            fontSize: 10,
-            position: 'insideStartTop' as const,
-          },
-        })),
-        ...(overlay?.sellLevels ?? []).map((level) => ({
-          yAxis: toNumber(level.price) ?? 0,
-          lineStyle: { color: UP_COLOR, type: 'dashed' as const, width: 1, opacity: 0.9 },
-          label: {
-            formatter: `卖${level.tier} ${formatPrice(level.price)}`,
-            color: UP_COLOR,
-            fontSize: 10,
-            position: 'insideStartBottom' as const,
-          },
-        })),
-      ]
+      const rawLow = Math.min(...candles.map((c) => c[2]))
+      const rawHigh = Math.max(...candles.map((c) => c[3]))
+      const candlePad = Math.max((rawHigh - rawLow) * 0.12, 0.01)
+      let yMinVal = rawLow - candlePad
+      let yMaxVal = rawHigh + candlePad
+      if (fitAllLevels) {
+        const extraPrices: number[] = []
+        if (showBuy) {
+          for (const l of overlay?.buyLevels ?? []) {
+            const v = toNumber(l.price)
+            if (v !== null) extraPrices.push(v)
+          }
+        }
+        if (showSell) {
+          for (const l of overlay?.sellLevels ?? []) {
+            const v = toNumber(l.price)
+            if (v !== null) extraPrices.push(v)
+          }
+        }
+        if (weighted !== null) extraPrices.push(weighted)
+        if (bandLow !== null) extraPrices.push(bandLow)
+        if (bandHigh !== null) extraPrices.push(bandHigh)
+        if (extraPrices.length > 0) {
+          yMinVal = Math.min(yMinVal, ...extraPrices)
+          yMaxVal = Math.max(yMaxVal, ...extraPrices)
+          const extraPad = Math.max((yMaxVal - yMinVal) * 0.05, 0.01)
+          yMinVal -= extraPad
+          yMaxVal += extraPad
+        }
+      }
+
+      const rawLevels: { y: number; text: string; color: string; type: 'dashed' | 'solid'; width: number }[] = []
+      if (showBuy) {
+        for (const level of overlay?.buyLevels ?? []) {
+          const y = toNumber(level.price)
+          if (y !== null && (fitAllLevels || (y >= yMinVal && y <= yMaxVal))) {
+            rawLevels.push({ y, text: `买${level.tier} ${formatPrice(level.price)}`, color: DOWN_COLOR, type: 'dashed', width: 1 })
+          }
+        }
+      }
+      if (showSell) {
+        for (const level of overlay?.sellLevels ?? []) {
+          const y = toNumber(level.price)
+          if (y !== null && (fitAllLevels || (y >= yMinVal && y <= yMaxVal))) {
+            rawLevels.push({ y, text: `卖${level.tier} ${formatPrice(level.price)}`, color: UP_COLOR, type: 'dashed', width: 1 })
+          }
+        }
+      }
+      if (weighted !== null && (fitAllLevels || (weighted >= yMinVal && weighted <= yMaxVal))) {
+        rawLevels.push({ y: weighted, text: `AI ${formatPrice(band?.weightedValue ?? null)}`, color: aiLineColor, type: 'solid', width: 1.5 })
+      }
+      // Vertical anti-collision offset for right-axis labels
+      const plotPx = Math.max(120, height - 86)
+      const pxPerUnit = plotPx / Math.max(yMaxVal - yMinVal, 0.01)
+      rawLevels.sort((a, b) => b.y - a.y)
+      const offsets: number[] = rawLevels.map(() => 0)
+      for (let i = 1; i < rawLevels.length; i += 1) {
+        const prevPx = (rawLevels[i - 1].y - yMinVal) * pxPerUnit + offsets[i - 1]
+        const currPx = (rawLevels[i].y - yMinVal) * pxPerUnit
+        const gap = prevPx - currPx
+        if (gap < 15) {
+          offsets[i] = -(15 - gap)
+        }
+      }
+
+      const markLines = rawLevels.map((lvl, idx) => ({
+        yAxis: lvl.y,
+        lineStyle: { color: lvl.color, type: lvl.type, width: lvl.width, opacity: 0.9 },
+        label: {
+          formatter: lvl.text,
+          color: lvl.color === aiLineColor ? aiTextColor : lvl.color,
+          fontSize: 10,
+          position: 'end' as const,
+          distance: 6,
+          offset: [0, -offsets[idx]],
+        },
+      }))
 
       chart.setOption({
         backgroundColor: 'transparent',
         animation: false,
-        grid: { left: 52, right: 18, top: 28, bottom: 58 },
+        grid: { left: 52, right: 92, top: 28, bottom: 58 },
         tooltip: {
           trigger: 'axis',
           axisPointer: {
@@ -166,7 +255,6 @@ export default function ValuationChart({
               fontSize: 10,
             },
           },
-          // 窄屏下把浮层限制在图表内，避免 tooltip 撑出页面横向滚动
           confine: true,
           backgroundColor: tooltipBg,
           borderColor: tooltipBorder,
@@ -181,7 +269,8 @@ export default function ValuationChart({
         },
         yAxis: {
           type: 'value',
-          scale: true,
+          min: Number(yMinVal.toFixed(3)),
+          max: Number(yMaxVal.toFixed(3)),
           axisLabel: { color: axisLabelColor, fontSize: 10 },
           splitLine: { lineStyle: { color: splitLineColor } },
           axisPointer: { label: { show: true } },
@@ -197,6 +286,8 @@ export default function ValuationChart({
           },
           {
             type: 'slider',
+            start: zoomRef.current.start,
+            end: zoomRef.current.end,
             height: 14,
             bottom: 8,
             borderColor: 'transparent',
@@ -217,27 +308,11 @@ export default function ValuationChart({
               borderColor0: DOWN_COLOR,
             },
             markLine:
-              ladderLines.length > 0 || weighted !== null
+              markLines.length > 0
                 ? {
                     symbol: 'none',
                     silent: true,
-                    data: [
-                      ...ladderLines,
-                      ...(weighted === null
-                        ? []
-                        : [
-                            {
-                              yAxis: weighted,
-                              lineStyle: { color: aiLineColor, type: 'solid' as const, width: 1.4 },
-                              label: {
-                                formatter: `AI ${formatPrice(band?.weightedValue ?? null)}`,
-                                color: aiTextColor,
-                                fontSize: 10,
-                                position: 'insideEndTop' as const,
-                              },
-                            },
-                          ]),
-                    ],
+                    data: markLines,
                   }
                 : undefined,
             markArea:
@@ -331,7 +406,23 @@ export default function ValuationChart({
       chartRef.current = null
       chart.dispose()
     }
-  }, [weightedValue, buy, sell, kline, band, theme])
+  }, [weightedValue, buy, sell, kline, band, theme, showBuy, showSell, showAi, fitAllLevels, height])
+
+  const applyZoom = (rawStart: number, rawEnd: number) => {
+    const chart = chartRef.current
+    if (chart === null || !hasKline) return
+    let s = Math.max(0, Math.min(100, rawStart))
+    let e = Math.max(0, Math.min(100, rawEnd))
+    if (e - s < MIN_SPAN) {
+      const center = (s + e) / 2
+      s = Math.max(0, center - MIN_SPAN / 2)
+      e = Math.min(100, s + MIN_SPAN)
+    }
+    const rounded = { start: Number(s.toFixed(2)), end: Number(e.toFixed(2)) }
+    zoomRef.current = rounded
+    setZoomWindow(rounded)
+    chart.dispatchAction({ type: 'dataZoom', start: rounded.start, end: rounded.end })
+  }
 
   /** 键盘与鼠标/触屏共用同一个缩放窗口：← → 平移，↑ ↓ 缩放，Home 复位。 */
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -456,13 +547,100 @@ export default function ValuationChart({
 
   return (
     <div>
-      {legend.length > 0 && (
-        <div
-          className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted"
-          aria-label="图表图例"
-        >
-          {legend.map((item) => (
-            <LegendItem key={item.label} color={item.color} label={item.label} dashed={item.dashed === true} />
+      {hasKline ? (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="图表图层开关">
+            {(kline?.overlay?.buyLevels.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowBuy((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 transition ${
+                  showBuy ? 'border-down/40 bg-down/10 text-down' : 'border-line bg-panel text-fg-muted opacity-60'
+                }`}
+              >
+                <span className="inline-block h-0.5 w-3 border-t border-dashed border-current" />
+                买档 ({kline?.overlay?.buyLevels.length ?? 0})
+              </button>
+            )}
+            {(kline?.overlay?.sellLevels.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowSell((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 transition ${
+                  showSell ? 'border-up/40 bg-up/10 text-up' : 'border-line bg-panel text-fg-muted opacity-60'
+                }`}
+              >
+                <span className="inline-block h-0.5 w-3 border-t border-dashed border-current" />
+                卖档 ({kline?.overlay?.sellLevels.length ?? 0})
+              </button>
+            )}
+            {(weightedValue !== null || (band?.weightedValue ?? null) !== null) && (
+              <button
+                type="button"
+                onClick={() => setShowAi((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 transition ${
+                  showAi ? 'border-ai-border bg-ai-bg text-ai' : 'border-line bg-panel text-fg-muted opacity-60'
+                }`}
+              >
+                <span className="inline-block h-0.5 w-3 bg-current" />
+                {band?.low != null && band.high != null ? 'AI 估值带' : 'AI 估值'}
+              </button>
+            )}
+            {(offCanvasLevels.above.length > 0 || offCanvasLevels.below.length > 0 || fitAllLevels) && (
+              <button
+                type="button"
+                onClick={() => setFitAllLevels((v) => !v)}
+                className={`rounded-full border px-2 py-0.5 transition ${
+                  fitAllLevels ? 'border-primary bg-surface font-medium text-fg' : 'border-line bg-panel text-fg-muted hover:text-fg'
+                }`}
+              >
+                {fitAllLevels ? '聚焦 K 线' : '适配全档位'}
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className="rounded border border-line bg-panel px-2 py-0.5 text-fg-muted hover:text-fg"
+              onClick={() => applyZoom(zoomRef.current.start + 10, zoomRef.current.end - 10)}
+              aria-label="放大"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="rounded border border-line bg-panel px-2 py-0.5 text-fg-muted hover:text-fg"
+              onClick={() => applyZoom(zoomRef.current.start - 10, zoomRef.current.end + 10)}
+              aria-label="缩小"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="rounded border border-line bg-panel px-2 py-0.5 text-fg-muted hover:text-fg"
+              onClick={() => applyZoom(0, 100)}
+            >
+              复位
+            </button>
+          </div>
+        </div>
+      ) : (
+        legend.length > 0 && (
+          <div
+            className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted"
+            aria-label="图表图例"
+          >
+            {legend.map((item) => (
+              <LegendItem key={item.label} color={item.color} label={item.label} dashed={item.dashed === true} />
+            ))}
+          </div>
+        )
+      )}
+      {hasKline && offCanvasLevels.above.length > 0 && (
+        <div className="mb-1 flex flex-wrap gap-1.5 text-[10px] text-up">
+          <span className="text-fg-muted">画布上方档位：</span>
+          {offCanvasLevels.above.map((label) => (
+            <span key={label} className="num rounded bg-up/10 px-1.5 py-0.5">{label}</span>
           ))}
         </div>
       )}
@@ -476,9 +654,17 @@ export default function ValuationChart({
         className="rounded-lg outline-none"
         style={{ height }}
       />
+      {hasKline && offCanvasLevels.below.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] text-down">
+          <span className="text-fg-muted">画布下方档位：</span>
+          {offCanvasLevels.below.map((label) => (
+            <span key={label} className="num rounded bg-down/10 px-1.5 py-0.5">{label}</span>
+          ))}
+        </div>
+      )}
       {hasKline && (
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-fg-muted">
-          <span>键盘：← → 平移 · ↑ ↓ 缩放 · Home 复位；触屏单指拖动、双指缩放</span>
+          <span>支持鼠标滚轮缩放、拖动平移，或键盘 ← → ↑ ↓ / Home 复位</span>
           <span className="num" aria-live="polite">
             可视窗口 {Math.round(zoomWindow.start)}% – {Math.round(zoomWindow.end)}%
           </span>

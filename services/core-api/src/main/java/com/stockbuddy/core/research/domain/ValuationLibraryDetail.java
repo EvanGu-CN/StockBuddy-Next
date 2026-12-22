@@ -27,6 +27,20 @@ public record ValuationLibraryDetail(
         String engineVersion,
         Long watchlistStockId,
         String batchId,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        java.util.List<BigDecimal> referenceBuy,
+        java.util.List<BigDecimal> referenceSell,
+        String tickRule
 ) {
+    public ValuationLibraryDetail(
+            Long id, String market, String secid, String stockName, String currency,
+            BigDecimal weightedValue, String uncertainty, String structureStatus,
+            String scenariosJson, String citationsJson, String fullReportMd,
+            String sanitizedHtml, String valuationMode, LocalDate dataAsOf,
+            String engineVersion, Long watchlistStockId, String batchId, LocalDateTime createdAt) {
+        this(id, market, secid, stockName, currency, weightedValue, uncertainty, structureStatus,
+                scenariosJson, citationsJson, fullReportMd, sanitizedHtml, valuationMode, dataAsOf,
+                engineVersion, watchlistStockId, batchId, createdAt,
+                java.util.List.of(), java.util.List.of(), null);
+    }
 }

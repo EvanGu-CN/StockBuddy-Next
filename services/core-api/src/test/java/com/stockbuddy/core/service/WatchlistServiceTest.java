@@ -111,6 +111,8 @@ class WatchlistServiceTest {
                                 bd(10), bd(11), null, null, null, bd(20), null, null)),
                 BusinessException.class);
         assertThat(error.errorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+        assertThat(error.getMessage()).contains("买1价必须高于买2价");
+        assertThat(error.getMessage()).doesNotContain("buy_1");
     }
 
     @Test

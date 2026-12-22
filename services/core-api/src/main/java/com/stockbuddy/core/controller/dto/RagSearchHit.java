@@ -23,6 +23,20 @@ public record RagSearchHit(
         String sectionPath,
         Boolean isTable,
         String market,
-        String secid
+        String secid,
+        String docUid,
+        String documentTitle,
+        String fileName,
+        String sourceUrl
 ) {
+    public RagSearchHit(
+            String chunkUid, String content, Double score, Double rerankScore,
+            List<String> rerankReasons, List<String> channels, String sourceType,
+            String fiscalPeriod, String asOf, String freshness, Integer ageDays,
+            List<String> conflictMetrics, Integer pageNo, String sectionPath,
+            Boolean isTable, String market, String secid) {
+        this(chunkUid, content, score, rerankScore, rerankReasons, channels, sourceType,
+                fiscalPeriod, asOf, freshness, ageDays, conflictMetrics, pageNo, sectionPath,
+                isTable, market, secid, null, null, null, null);
+    }
 }

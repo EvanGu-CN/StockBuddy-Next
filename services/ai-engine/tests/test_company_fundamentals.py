@@ -160,7 +160,7 @@ def test_hk_payload_scales_chinese_units_and_keeps_missing_as_none():
     latest = items[0]
     assert latest["reportDate"] == "2026-09-30"
     assert latest["reportType"] == "Q3"
-    assert latest["currency"] == "HKD"
+    assert latest["currency"] == "CNY"
     assert latest["revenue"] == "608579000000"
     assert latest["netProfit"] == "177727000000"
     assert latest["eps"] == "19.6970"
@@ -185,6 +185,13 @@ def test_hk_payload_detects_cny_reporting_currency_from_metadata_or_headers():
     cny_headers = [cell.replace("(元)", "(人民币元)") for cell in _HK_HEADERS]
     by_header = json.dumps({"status": 1, "data": {"zyzb_abgq": [cny_headers, row]}}, ensure_ascii=False)
     assert parse_hk_payload(by_header)[0]["currency"] == "CNY"
+
+    by_hkd = json.dumps({"status": 1, "data": {"bz": "港元", "zyzb_abgq": [_HK_HEADERS, row]}}, ensure_ascii=False)
+    assert parse_hk_payload(by_hkd)[0]["currency"] == "HKD"
+
+    usd_headers = [cell.replace("(元)", "(USD)") for cell in _HK_HEADERS]
+    by_usd = json.dumps({"status": 1, "data": {"zyzb_abgq": [usd_headers, row]}}, ensure_ascii=False)
+    assert parse_hk_payload(by_usd)[0]["currency"] == "USD"
 
 
 def test_urls_are_whitelisted_and_carry_the_exchange_prefixed_code():
@@ -224,6 +231,7 @@ async def test_fetch_returns_unified_contract_for_both_markets():
     provider.http_get = hk_get
     hk_result = await provider.fetch("HK_STOCK", "116.00700", 4)
     assert hk_result["currency"] == "HKD"
+    assert hk_result["items"][0]["currency"] == "CNY"
     assert hk_result["items"][0]["revenue"] == "608579000000"
 
 

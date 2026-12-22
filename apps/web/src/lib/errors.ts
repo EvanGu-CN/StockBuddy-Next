@@ -236,6 +236,8 @@ export function errorText(error: unknown, fallback = '操作失败，请稍后�
     info.detail !== null
   ) {
     return info.detail
+      .replace(/买入价必须严格递减:\s*buy_(\d+)\s*>\s*buy_(\d+)/, '买$1价必须高于买$2价')
+      .replace(/卖出价必须严格递增:\s*sell_(\d+)\s*<\s*sell_(\d+)/, '卖$1价必须低于卖$2价')
   }
   if (info.kind === 'unknown') {
     return info.detail ?? fallback

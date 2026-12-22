@@ -12,6 +12,9 @@ import { useToast } from '../components/Toast'
 import { formatEvalPercent } from '../components/governance/EvalPanel'
 import { errorText } from '../lib/errors'
 import { EMPTY, formatDateTime } from '../lib/format'
+import { useAuth } from '../auth/AuthContext'
+import { ExampleBadge } from '../components/StatusPill'
+import { stripExamplePrefix } from '../lib/demo'
 import {
   AI_SOURCE_SETTING_KEY,
   STARTUP_PAGES,
@@ -219,7 +222,7 @@ function AlertSettingsCard() {
         <div>
           <h2 className="text-base font-bold text-fg">价格档位提醒</h2>
           <p className="mt-1 text-xs text-fg-muted">
-            60s 分布式扫描 · 同一档位每日最多一次 · 首次建立状态不补发历史 · 改档自动重置状态
+            交易时段自动监测价格档位；同一档位每日最多提醒一次，调整档位后重新生效。
           </p>
         </div>
         <button type="button" className="btn-primary !text-xs" disabled={save.isPending} onClick={() => save.mutate()}>
@@ -245,15 +248,15 @@ function AlertSettingsCard() {
           />
           开启接近预警
         </label>
-        <label className="flex items-center gap-2">
-          <span className="text-fg-muted">接近阈值</span>
+        <label className="flex items-center gap-2 whitespace-nowrap">
+          <span className="shrink-0 whitespace-nowrap text-fg-muted">接近阈值</span>
           <input
-            className="input w-24"
+            className="input !w-24 shrink-0"
             inputMode="decimal"
             value={nearPct}
             onChange={(event) => setNearPct(event.target.value)}
           />
-          <span>%</span>
+          <span className="shrink-0">%</span>
         </label>
       </div>
       {message !== null && (
@@ -897,10 +900,34 @@ function SearchProfilesCard() {
   )
 }
 
+const LLM_PROVIDERS = [
+  { id: 'deepseek', label: 'DeepSeek', apiBase: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'qwen', label: '通义千问 (DashScope)', apiBase: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { id: 'zhipu', label: '智谱清言 (GLM)', apiBase: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus' },
+  { id: 'moonshot', label: '月之暗面 (Kimi)', apiBase: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-32k' },
+  { id: 'siliconflow', label: '硅基流动 (SiliconFlow)', apiBase: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+  { id: 'openai', label: 'OpenAI', apiBase: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { id: 'openrouter', label: 'OpenRouter', apiBase: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
+  { id: 'custom', label: '自定义 OpenAI 兼容接口', apiBase: '', model: '' },
+] as const
+
+const LEDGER_ACTION_LABELS: Record<string, { label: string; tone: string }> = {
+  WEEKLY_GRANT: { label: '周期发放', tone: 'bg-ok/15 text-ok' },
+  PERIOD_RESET: { label: '周期重置', tone: 'bg-info/15 text-info' },
+  BATCH_CHARGE: { label: '投研扣费', tone: 'bg-surface text-fg-muted' },
+  ITEM_REFUND: { label: '任务退款', tone: 'bg-ok/15 text-ok' },
+  JOB_CHARGE: { label: '专项扣费', tone: 'bg-surface text-fg-muted' },
+  JOB_REFUND: { label: '专项退款', tone: 'bg-ok/15 text-ok' },
+  ADMIN_ADJUST: { label: '额度调整', tone: 'bg-warn/15 text-warn' },
+}
+
 export default function SettingsEvalPage() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'ADMIN'
   const queryClient = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
+  const [llmPreset, setLlmPreset] = useState<string>('deepseek')
   const [providerName, setProviderName] = useState('deepseek')
   const [apiBase, setApiBase] = useState('https://api.deepseek.com/v1')
   const [modelName, setModelName] = useState('deepseek-chat')
@@ -914,11 +941,13 @@ export default function SettingsEvalPage() {
   const [profileTestResults, setProfileTestResults] = useState<Record<number, ConnectivityTestResult>>({})
 
   const pointsQuery = useQuery({ queryKey: ['points'], queryFn: api.points.summary })
+  const limitsQuery = useQuery({ queryKey: ['system-limits'], queryFn: api.system.limits, staleTime: 5 * 60_000 })
   const ledgerQuery = useQuery({ queryKey: ['points-ledger'], queryFn: () => api.points.ledger(50) })
   const profilesQuery = useQuery({ queryKey: ['ai-profiles'], queryFn: api.settings.listProfiles })
   const evalQuery = useQuery({
     queryKey: ['eval-runs'],
     queryFn: api.eval.runs,
+    enabled: isAdmin,
     retry: false,
   })
 
@@ -1037,11 +1066,13 @@ export default function SettingsEvalPage() {
     <div className="space-y-6">
       <PageHeader
         title="账号与设置"
-        subtitle="统一配置 AI 计费与模型调用方式、7 天滚动积分额度、个人模型与搜索 API 密钥加密管理、价格档位提醒与启动页偏好。"
+        subtitle="统一配置 AI 计费与模型调用方式、7 天滚动积分额度、个人模型与搜索 API 密钥管理、价格档位提醒与启动页偏好。"
         actions={
-          <Link to="/security?tab=eval" className="btn-ghost !text-xs">
-            系统治理与质量评测 →
-          </Link>
+          isAdmin ? (
+            <Link to="/security?tab=eval" className="btn-ghost !text-xs">
+              系统治理与质量评测 →
+            </Link>
+          ) : undefined
         }
       />
 
@@ -1137,11 +1168,30 @@ export default function SettingsEvalPage() {
               </div>
             )}
           </div>
-          <div className="mt-4 rounded-xl border border-line bg-surface/60 px-3 py-2 text-[11px] text-fg-muted">
+          <div className="mt-4 space-y-2 rounded-xl border border-line bg-surface/60 px-3 py-2.5 text-[11px]">
+            <div className="font-semibold text-fg">功能积分单价表</div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-fg-muted">
+              <span>AI 估值（快/全）</span>
+              <span className="num text-right text-fg">{limitsQuery.data?.valuationUnitPoints ?? 1} 积分/只</span>
+              <span>深度研报</span>
+              <span className="num text-right text-fg">{limitsQuery.data?.researchUnitPoints ?? 1} 积分/份</span>
+              <span>问段永平</span>
+              <span className="num text-right text-fg">{limitsQuery.data?.askDypPoints ?? 1} 积分/轮</span>
+              <span>持仓体检</span>
+              <span className="num text-right text-fg">{limitsQuery.data?.holdingHealthPoints ?? 2} 积分/次</span>
+              <span>自选资讯/发现</span>
+              <span className="text-right text-ok">免费</span>
+              <span>自有密钥 (BYOK)</span>
+              <span className="text-right text-ok">0 积分</span>
+            </div>
+          </div>
+          <div className="mt-3 rounded-xl border border-line bg-surface/60 px-3 py-2 text-[11px] text-fg-muted">
             <div>
               7 天周期：{points?.periodStart?.slice(0, 10) ?? EMPTY} ~ {points?.periodEnd?.slice(0, 10) ?? EMPTY}
             </div>
-            <div className="mt-0.5">失败子任务按单价自动退回（自有密钥模式不扣费也不涉及退款）。</div>
+            <div className="mt-0.5">
+              周期结束后次日重置恢复至 {points?.weeklyLimit ?? 200} 积分，不跨周期累加；任务失败或取消自动退回，退款后不超过周期上限。
+            </div>
           </div>
         </section>
 
@@ -1152,16 +1202,39 @@ export default function SettingsEvalPage() {
           </div>
           <div className="grid gap-3 md:grid-cols-2">
             <div>
-              <label className="label">模型服务商</label>
-              <input className="input" value={providerName} onChange={(event) => setProviderName(event.target.value)} />
+              <label className="label">常用服务商预设</label>
+              <select
+                className="input"
+                value={llmPreset}
+                onChange={(event) => {
+                  const id = event.target.value
+                  setLlmPreset(id)
+                  const preset = LLM_PROVIDERS.find((item) => item.id === id)
+                  if (preset && preset.id !== 'custom') {
+                    setProviderName(preset.id)
+                    setApiBase(preset.apiBase)
+                    setModelName(preset.model)
+                  }
+                }}
+              >
+                {LLM_PROVIDERS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label">服务商标识</label>
+              <input className="input" value={providerName} onChange={(event) => setProviderName(event.target.value)} placeholder="如 deepseek" />
             </div>
             <div>
               <label className="label">模型名称</label>
-              <input className="input" value={modelName} onChange={(event) => setModelName(event.target.value)} />
+              <input className="input" value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="如 deepseek-chat" />
             </div>
-            <div className="md:col-span-2">
+            <div>
               <label className="label">接口地址</label>
-              <input className="input font-mono" value={apiBase} onChange={(event) => setApiBase(event.target.value)} />
+              <input className="input font-mono" value={apiBase} onChange={(event) => setApiBase(event.target.value)} placeholder="https://api.deepseek.com/v1" />
             </div>
             <div className="md:col-span-2">
               <label className="label">密钥（仅提交一次，加密后不可反查明文）</label>
@@ -1194,6 +1267,7 @@ export default function SettingsEvalPage() {
               />
               开启联网检索
             </label>
+            <span className="text-[11px] text-fg-muted">保存后可在下方列表中一键测试连通性</span>
             <button
               type="button"
               className="btn-primary ml-auto !text-xs"
@@ -1367,40 +1441,42 @@ export default function SettingsEvalPage() {
 
       <AlertSettingsCard />
 
-      <section className="card flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-bold text-fg">离线质量评测基准（系统治理专区）</h2>
+      {isAdmin && (
+        <section className="card flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-fg">离线质量评测基准（管理员治理专区）</h2>
+              {latestEval !== null && (
+                <span className="num pill bg-info/15 text-info">最新基线 #{latestEval.id}</span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-fg-muted">
+              30 股离线质量评测与安全防护演练已统一收口至「系统治理与评测」专区，便于集中验真与对比。
+            </p>
             {latestEval !== null && (
-              <span className="num pill bg-info/15 text-info">最新基线 #{latestEval.id}</span>
+              <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
+                  成功率 {formatEvalPercent(latestEval.successRate)}
+                </span>
+                <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
+                  拒答 {formatEvalPercent(latestEval.refusalAccuracy)}
+                </span>
+                <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
+                  校验 {formatEvalPercent(latestEval.contractPassRate)}
+                </span>
+                <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
+                  引用 {formatEvalPercent(latestEval.avgGroundingScore)}
+                </span>
+              </div>
             )}
           </div>
-          <p className="mt-1 text-xs text-fg-muted">
-            30 股离线质量评测与安全防护演练已统一收口至「系统治理与评测」专区，便于集中验真与对比。
-          </p>
-          {latestEval !== null && (
-            <div className="mt-2 flex flex-wrap gap-2 text-xs">
-              <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
-                成功率 {formatEvalPercent(latestEval.successRate)}
-              </span>
-              <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
-                拒答 {formatEvalPercent(latestEval.refusalAccuracy)}
-              </span>
-              <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
-                校验 {formatEvalPercent(latestEval.contractPassRate)}
-              </span>
-              <span className="num rounded-lg border border-line bg-surface px-2.5 py-1 text-fg">
-                引用 {formatEvalPercent(latestEval.avgGroundingScore)}
-              </span>
-            </div>
-          )}
-        </div>
-        <Link to="/security?tab=eval" className="btn-primary shrink-0 !text-xs">
-          打开质量评测面板 →
-        </Link>
-      </section>
+          <Link to="/security?tab=eval" className="btn-primary shrink-0 !text-xs">
+            打开质量评测面板 →
+          </Link>
+        </section>
+      )}
 
-      <section className="card space-y-3">
+      <section id="points-ledger" className="card scroll-mt-24 space-y-3">
         <h2 className="text-base font-bold text-fg">积分流水</h2>
         <div className="overflow-x-auto rounded-xl border border-line">
           <table className="w-full min-w-[600px] text-center text-sm">
@@ -1410,32 +1486,54 @@ export default function SettingsEvalPage() {
                 <th className="px-3 py-2.5 text-center">动作</th>
                 <th className="px-3 py-2.5 text-center">变动</th>
                 <th className="px-3 py-2.5 text-center">余额</th>
-                <th className="px-3 py-2.5 text-center">说明</th>
+                <th className="px-3 py-2.5 text-left">说明</th>
               </tr>
             </thead>
             <tbody>
-              {(ledgerQuery.data ?? []).map((entry) => (
-                <tr key={entry.id} className="table-row">
-                  <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg-muted">
-                    {formatDateTime(entry.createdAt)}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg">
-                    {entry.action}
-                  </td>
-                  <td
-                    className={`num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs font-semibold ${
-                      entry.changePoints >= 0 ? 'text-success' : 'text-danger'
-                    }`}
-                  >
-                    {entry.changePoints >= 0 ? '+' : ''}
-                    {entry.changePoints}
-                  </td>
-                  <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg">
-                    {entry.balanceAfter}
-                  </td>
-                  <td className="px-3 py-2.5 text-center align-middle text-xs text-fg-muted">{entry.detail}</td>
-                </tr>
-              ))}
+              {(ledgerQuery.data ?? []).map((entry) => {
+                const actionMeta = LEDGER_ACTION_LABELS[entry.action] ?? { label: entry.action, tone: 'bg-surface text-fg-muted' }
+                const detailParts = stripExamplePrefix(entry.detail)
+                const isTaskRef =
+                  (entry.action === 'BATCH_CHARGE' || entry.action === 'JOB_CHARGE') &&
+                  entry.refId != null &&
+                  entry.refId.length >= 8 &&
+                  !detailParts.text.includes('问段永平')
+                return (
+                  <tr key={entry.id} className="table-row">
+                    <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg-muted">
+                      {formatDateTime(entry.createdAt)}
+                    </td>
+                    <td className="px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs">
+                      <span className={`pill ${actionMeta.tone}`}>{actionMeta.label}</span>
+                    </td>
+                    <td
+                      className={`num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs font-semibold ${
+                        entry.changePoints >= 0 ? 'text-success' : 'text-danger'
+                      }`}
+                    >
+                      {entry.changePoints >= 0 ? '+' : ''}
+                      {entry.changePoints}
+                    </td>
+                    <td className="num px-3 py-2.5 text-center align-middle whitespace-nowrap text-xs text-fg">
+                      {entry.balanceAfter}
+                    </td>
+                    <td className="px-3 py-2.5 text-left align-middle text-xs text-fg-muted">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {detailParts.isExample && <ExampleBadge />}
+                        <span>{detailParts.text}</span>
+                        {isTaskRef && (
+                          <Link
+                            to={`/tasks?taskId=${encodeURIComponent(entry.refId!)}`}
+                            className="shrink-0 text-[11px] font-medium text-ai hover:underline"
+                          >
+                            查看任务
+                          </Link>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
               {(ledgerQuery.data ?? []).length === 0 && (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-xs text-fg-muted">

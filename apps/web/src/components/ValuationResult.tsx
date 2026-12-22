@@ -1,5 +1,6 @@
-import { useMemo } from 'react'
-import { EMPTY } from '../lib/format'
+import { useMemo, useState } from 'react'
+import { EMPTY, formatMoneyPrice, formatPrice } from '../lib/format'
+import { evidenceSourceLabel, evidenceTrustLabel, formatEvidenceSnippet, providerReasonLabel } from '../lib/evidenceLabels'
 
 /**
  * 估值结果与证据链的只读渲染：AI 估值页与成果库共用同一套解析与展示，
@@ -9,8 +10,20 @@ import { EMPTY } from '../lib/format'
 export interface Scenario {
   name: string
   value: number
+  low?: number
+  mid?: number
+  high?: number
   probability: number
+  method?: string
   rationale?: string
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') {
+    return undefined
+  }
+  const num = Number(value)
+  return Number.isFinite(num) ? num : undefined
 }
 
 function toScenario(value: unknown): Scenario | null {
@@ -19,15 +32,23 @@ function toScenario(value: unknown): Scenario | null {
   }
   const record = value as Record<string, unknown>
   const name = typeof record.name === 'string' ? record.name : ''
-  const amount = Number(record.value)
+  const mid = toFiniteNumber(record.mid)
+  const low = toFiniteNumber(record.low)
+  const high = toFiniteNumber(record.high)
+  const fallbackValue = toFiniteNumber(record.value)
+  const amount = mid ?? fallbackValue
   const probability = Number(record.probability)
-  if (name === '' || !Number.isFinite(amount)) {
+  if (name === '' || amount === undefined) {
     return null
   }
   return {
     name,
     value: amount,
+    low,
+    mid,
+    high,
     probability: Number.isFinite(probability) ? probability : 0,
+    method: typeof record.method === 'string' && record.method.trim() !== '' ? record.method.trim() : undefined,
     rationale: typeof record.rationale === 'string' ? record.rationale : undefined,
   }
 }
@@ -60,7 +81,12 @@ export function ScenarioCards({
   currentPrice?: number | null
 }) {
   const scenarios = parseScenarios(scenariosJson)
-  const values = scenarios.map((item) => item.value)
+  const values = scenarios.flatMap((item) => {
+    const pts = [item.value]
+    if (item.low !== undefined) pts.push(item.low)
+    if (item.high !== undefined) pts.push(item.high)
+    return pts
+  })
   const hasRange = values.length >= 2
   const validCurrent =
     typeof currentPrice === 'number' && Number.isFinite(currentPrice) && currentPrice > 0
@@ -75,27 +101,39 @@ export function ScenarioCards({
   const pct = (value: number) => Math.max(2, Math.min(98, ((value - min) / (max - min)) * 100))
 
   const bear = scenarios.find((item) => item.name.toLowerCase() === 'bear')
+  const base = scenarios.find((item) => item.name.toLowerCase() === 'base')
   const bull = scenarios.find((item) => item.name.toLowerCase() === 'bull')
+  const spanStart = bear !== undefined ? (bear.low ?? bear.value) : null
+  const spanEnd = bull !== undefined ? (bull.high ?? bull.value) : null
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+
+  const scenarioLabel = (name: string) => {
+    const key = name.toLowerCase()
+    if (key === 'bear') return '悲观'
+    if (key === 'base') return '中性'
+    if (key === 'bull') return '乐观'
+    return name
+  }
 
   return (
     <div className="space-y-3">
       {hasRange && (
         <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs">
           <div className="flex items-center justify-between text-fg-muted">
-            <span>三情景估值区间</span>
+            <span>三情景估值区间（{currency ?? ''}）</span>
             {validCurrent !== null && (
               <span className="num font-semibold text-fg">
-                现价 {currency ?? ''} {validCurrent}
+                现价 {formatMoneyPrice(validCurrent, currency)}
               </span>
             )}
           </div>
-          <div className="relative mt-2 h-2 rounded-full bg-line">
-            {bear !== undefined && bull !== undefined && (
+          <div className="relative mt-4 mb-5 h-2 rounded-full bg-line">
+            {spanStart !== null && spanEnd !== null && (
               <div
                 className="absolute inset-y-0 rounded-full bg-ai/35"
                 style={{
-                  left: `${Math.min(pct(bear.value), pct(bull.value))}%`,
-                  width: `${Math.max(4, Math.abs(pct(bull.value) - pct(bear.value)))}%`,
+                  left: `${Math.min(pct(spanStart), pct(spanEnd))}%`,
+                  width: `${Math.max(4, Math.abs(pct(spanEnd) - pct(spanStart)))}%`,
                 }}
               />
             )}
@@ -104,15 +142,43 @@ export function ScenarioCards({
                 key={`pin-${scenario.name}`}
                 className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-panel bg-ai"
                 style={{ left: `${pct(scenario.value)}%` }}
-                title={`${scenario.name}: ${scenario.value}`}
+                title={`${scenarioLabel(scenario.name)}: ${scenario.value}`}
               />
             ))}
             {validCurrent !== null && (
-              <span
-                className="absolute -bottom-1 -top-1 w-0.5 rounded-full bg-primary"
+              <div
+                className="absolute -bottom-1.5 -top-1.5 w-0.5 rounded-full bg-primary"
                 style={{ left: `${pct(validCurrent)}%` }}
                 title={`当前现价 ${validCurrent}`}
-              />
+              >
+                <span className="num absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-primary px-1 py-0.5 text-[9px] font-semibold leading-none text-white">
+                  现价
+                </span>
+              </div>
+            )}
+            {bear !== undefined && (
+              <span
+                className="num absolute top-3.5 -translate-x-1/2 whitespace-nowrap text-[10px] text-fg-muted"
+                style={{ left: `${Math.max(8, Math.min(92, pct(bear.value)))}%` }}
+              >
+                悲观 {formatPrice(bear.value, currency)}
+              </span>
+            )}
+            {base !== undefined && (
+              <span
+                className="num absolute top-3.5 -translate-x-1/2 whitespace-nowrap text-[10px] font-semibold text-ai"
+                style={{ left: `${Math.max(18, Math.min(82, pct(base.value)))}%` }}
+              >
+                中性 {formatPrice(base.value, currency)}
+              </span>
+            )}
+            {bull !== undefined && (
+              <span
+                className="num absolute top-3.5 -translate-x-1/2 whitespace-nowrap text-[10px] text-fg-muted"
+                style={{ left: `${Math.max(8, Math.min(92, pct(bull.value)))}%` }}
+              >
+                乐观 {formatPrice(bull.value, currency)}
+              </span>
             )}
           </div>
         </div>
@@ -121,6 +187,9 @@ export function ScenarioCards({
       <div className="grid gap-2 sm:grid-cols-3">
         {scenarios.map((scenario) => {
           const isBase = scenario.name.toLowerCase() === 'base'
+          const isOpen = expanded[scenario.name] === true
+          const rationale = scenario.rationale ?? ''
+          const canExpand = (scenario.method?.length ?? 0) > 22 || rationale.length > 48
           return (
             <div
               key={scenario.name}
@@ -131,12 +200,33 @@ export function ScenarioCards({
               }`}
             >
               <div className={`text-xs font-medium ${isBase ? 'text-ai' : 'text-fg-muted'}`}>
-                {scenario.name} · {scenario.probability}%
+                {scenarioLabel(scenario.name)} · {scenario.probability}%
               </div>
               <div className="num mt-1 text-lg font-bold text-fg">
-                {currency ?? EMPTY} {scenario.value}
+                {formatMoneyPrice(scenario.value, currency)}
               </div>
-              <div className="mt-1 line-clamp-2 text-xs text-fg-muted">{scenario.rationale ?? ''}</div>
+              {scenario.low !== undefined && scenario.high !== undefined && scenario.low !== scenario.high && (
+                <div className="num mt-0.5 text-[11px] text-fg-muted">
+                  区间 {formatPrice(scenario.low, currency)} ~ {formatPrice(scenario.high, currency)}
+                </div>
+              )}
+              {scenario.method !== undefined && (
+                <div className={`mt-1 text-[10px] text-fg-muted/90 ${isOpen ? '' : 'truncate'}`}>
+                  方法：{scenario.method}
+                </div>
+              )}
+              <div className={`mt-1 text-xs leading-relaxed text-fg-muted ${isOpen ? '' : 'line-clamp-2'}`}>
+                {rationale}
+              </div>
+              {canExpand && (
+                <button
+                  type="button"
+                  className="mt-1 text-[10px] font-medium text-ai hover:underline"
+                  onClick={() => setExpanded((prev) => ({ ...prev, [scenario.name]: !isOpen }))}
+                >
+                  {isOpen ? '收起' : '展开全文'}
+                </button>
+              )}
             </div>
           )
         })}
@@ -158,6 +248,7 @@ export interface EvidenceCitation {
   title: string
   url: string | null
   as_of: string | null
+  snippet?: string | null
   cited: boolean
 }
 
@@ -216,21 +307,32 @@ export interface EvidencePayload {
 }
 
 export const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
-  RAG: 'RAG 文档',
+  RAG: '内部资料',
   FUNDAMENTALS: '财报',
+  QUOTE: '实时行情',
+  VALUATION_HISTORY: '历史估值分位',
+  DIVIDEND: '分红历史',
+  FX: '汇率快照',
   ANNOUNCEMENT: '公告',
-  EXTERNAL_WEB: '网页',
+  EXTERNAL_WEB: '联网资料',
   TASK: '预置证据',
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
-  rag: 'RAG 文档',
+  rag: '内部资料',
   fundamentals: '财报快照',
+  quote: '实时行情',
+  valuation_history: '历史估值分位',
+  dividend: '分红历史',
+  fx: '汇率快照',
   announcement: '公司公告',
   tavily: '联网搜索',
-  // O-01 tool loop 的统计键与工具名
   financial_snapshot: '财报快照',
-  rag_search: 'RAG 检索',
+  quote_snapshot: '实时行情',
+  announcements: '公司公告',
+  dividend_history: '分红历史',
+  fx_rate: '汇率快照',
+  rag_search: '内部资料检索',
   web_search: '联网搜索',
   fetch_url: '网页抓取',
 }
@@ -281,6 +383,7 @@ function normalizeCitation(entry: Record<string, unknown>): EvidenceCitation {
     title: String(entry.title ?? ''),
     url: entry.url === undefined || entry.url === null || entry.url === '' ? null : String(entry.url),
     as_of: entry.as_of === undefined || entry.as_of === null || entry.as_of === '' ? null : String(entry.as_of),
+    snippet: entry.snippet === undefined || entry.snippet === null || entry.snippet === '' ? null : String(entry.snippet),
     cited: entry.cited === true,
   }
 }
@@ -340,10 +443,10 @@ export function parseEvidenceReport(json: string | null | undefined): EvidenceRe
 
 function providerState(detail: EvidenceProviderDetail): { label: string; tone: string } {
   if (detail.error !== undefined && detail.error !== '') {
-    return { label: `失败 ${detail.error}`, tone: 'text-red-300' }
+    return { label: `未取到：${providerReasonLabel(detail.error)}`, tone: 'text-red-300' }
   }
   if (detail.skipped !== undefined && detail.skipped !== '') {
-    return { label: `跳过 ${detail.skipped}`, tone: 'text-amber-300' }
+    return { label: `已跳过：${providerReasonLabel(detail.skipped)}`, tone: 'text-amber-300' }
   }
   if (detail.degraded === true) {
     return { label: '降级', tone: 'text-amber-300' }
@@ -352,8 +455,7 @@ function providerState(detail: EvidenceProviderDetail): { label: string; tone: s
 }
 
 /**
- * 证据归因面板：候选/入 prompt 条数、总耗时、逐 provider 命中与失败/跳过原因。
- * 成功估值与拒答（EVIDENCE_INSUFFICIENT）共用，保证「为什么有/没有证据」口径一致。
+ * 证据归因面板：候选/引用条数与逐来源状态，技术指标收起展示。
  */
 export function EvidenceReportPanel({
   report,
@@ -372,7 +474,7 @@ export function EvidenceReportPanel({
   const candidates = report.candidates ?? total
   const countSummary = Object.entries(report.counts ?? {})
     .filter(([, value]) => value > 0)
-    .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? key} ${value}`)
+    .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? evidenceSourceLabel(key)} ${value}`)
     .join(' / ')
   const trace = report.toolTrace
 
@@ -380,11 +482,10 @@ export function EvidenceReportPanel({
     <div className={`rounded-xl border p-3 ${refusal ? 'border-red-500/30 bg-red-500/5' : 'border-line bg-ink/40'}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className={`text-[11px] font-semibold ${refusal ? 'text-red-200' : 'text-slate-200'}`}>
-          {refusal ? '证据不足 · 检索归因' : '证据归因'}
+          {refusal ? '证据不足 · 来源说明' : '来源汇总'}
         </span>
         <span className="text-[10px] text-slate-500">
-          候选 {candidates} 条{countSummary !== '' ? `（${countSummary}）` : ''} · 入 prompt {total} 条
-          {typeof report.elapsedMs === 'number' ? ` · 总耗时 ${report.elapsedMs} ms` : ''}
+          采用 {total} 条{countSummary !== '' ? `（${countSummary}）` : ''}
           {report.degraded === true ? ' · 部分来源降级' : ''}
         </span>
       </div>
@@ -401,9 +502,6 @@ export function EvidenceReportPanel({
                 <span className="shrink-0 text-[11px] text-slate-300">{PROVIDER_LABELS[name] ?? name}</span>
                 <span className="flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-[10px]">
                   <span className={`num ${hits > 0 ? 'text-slate-200' : 'text-slate-500'}`}>{hits} 条</span>
-                  {typeof detail.elapsedMs === 'number' && (
-                    <span className="num text-slate-500">{detail.elapsedMs} ms</span>
-                  )}
                   <span className={`${state.tone} break-all`}>{state.label}</span>
                 </span>
               </div>
@@ -411,65 +509,57 @@ export function EvidenceReportPanel({
           })}
         </div>
       )}
-      {trace !== undefined && (
-        <div className="mt-2 rounded-lg border border-brand/25 bg-brand/5 p-2">
-          <div className="flex flex-wrap items-baseline justify-between gap-2 text-[10px]">
-            <span className="font-semibold text-sky-200">
-              Agent 工具调用（{trace.rounds ?? 0}/{trace.roundsLimit ?? 0} 轮 ·{' '}
-              {trace.toolCalls ?? 0}/{trace.toolCallsLimit ?? 0} 次）
-            </span>
-            <span className="text-slate-400">
-              tokens {trace.tokensUsed ?? 0}/{trace.tokenBudget ?? 0} · 停止：
-              {TOOL_STOP_LABELS[trace.stoppedBy ?? ''] ?? trace.stoppedBy ?? '—'}
-            </span>
+      <details className="mt-2 text-[10px] text-slate-500">
+        <summary className="cursor-pointer select-none hover:text-slate-300">技术详情与检索诊断</summary>
+        <div className="mt-1.5 space-y-1.5 rounded-lg bg-ink/40 p-2">
+          <div>
+            候选 {candidates} 条 · 采纳 {total} 条
+            {typeof report.elapsedMs === 'number' ? ` · 总耗时 ${(report.elapsedMs / 1000).toFixed(1)}s` : ''}
           </div>
-          {(trace.steps ?? []).length === 0 ? (
-            <div className="mt-1 text-[10px] text-slate-500">本次没有成功发起工具调用。</div>
-          ) : (
-            <ol className="mt-1 space-y-0.5">
-              {(trace.steps ?? []).map((step, index) => {
-                const state = TOOL_STEP_STATUS[step.status ?? ''] ?? {
-                  label: step.status ?? '—',
-                  tone: 'text-slate-400',
-                }
-                return (
-                  <li
-                    key={`${step.round ?? 0}-${step.tool ?? ''}-${index}`}
-                    className="flex flex-wrap items-center gap-x-2 text-[10px]"
-                  >
-                    <span className="num text-slate-500">R{step.round ?? '?'}</span>
-                    <span className="text-slate-300">{PROVIDER_LABELS[step.tool ?? ''] ?? step.tool ?? '—'}</span>
-                    {step.query !== undefined && step.query !== '' && (
-                      <span className="max-w-[46%] truncate text-slate-500">“{step.query}”</span>
-                    )}
-                    <span className="num text-slate-400">
-                      {step.items ?? 0} 条 · {step.elapsedMs ?? 0} ms
-                    </span>
-                    <span className={state.tone}>
-                      {state.label}
-                      {step.error !== undefined && step.error !== '' ? `：${step.error}` : ''}
-                    </span>
-                  </li>
-                )
-              })}
-            </ol>
+          {trace !== undefined && (
+            <div className="space-y-1 border-t border-line/50 pt-1.5">
+              <div className="text-sky-200">
+                工具调用（{trace.rounds ?? 0}/{trace.roundsLimit ?? 0} 轮 · {trace.toolCalls ?? 0}/{trace.toolCallsLimit ?? 0} 次）· 停止原因：
+                {TOOL_STOP_LABELS[trace.stoppedBy ?? ''] ?? trace.stoppedBy ?? '—'}
+              </div>
+              {(trace.steps ?? []).length > 0 && (
+                <ol className="space-y-0.5">
+                  {(trace.steps ?? []).map((step, index) => {
+                    const state = TOOL_STEP_STATUS[step.status ?? ''] ?? {
+                      label: step.status ?? '—',
+                      tone: 'text-slate-400',
+                    }
+                    return (
+                      <li key={`${step.round ?? 0}-${step.tool ?? ''}-${index}`} className="flex flex-wrap items-center gap-x-2">
+                        <span className="num">R{step.round ?? '?'}</span>
+                        <span>{PROVIDER_LABELS[step.tool ?? ''] ?? step.tool ?? '—'}</span>
+                        {step.query !== undefined && step.query !== '' && (
+                          <span className="max-w-[46%] truncate">“{step.query}”</span>
+                        )}
+                        <span className="num">{step.items ?? 0} 条 · {step.elapsedMs ?? 0} ms</span>
+                        <span className={state.tone}>
+                          {state.label}
+                          {step.error !== undefined && step.error !== '' ? `：${step.error}` : ''}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ol>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      {(errors.length > 0 || skipped.length > 0) && (
-        <div className="mt-2 space-y-0.5 text-[10px]">
           {errors.map((entry) => (
             <div key={`err-${entry}`} className="break-all text-red-300/90">
-              失败：{entry}
+              失败：{providerReasonLabel(entry)}
             </div>
           ))}
           {skipped.map((entry) => (
             <div key={`skip-${entry}`} className="break-all text-amber-300/90">
-              跳过：{entry}
+              跳过：{providerReasonLabel(entry)}
             </div>
           ))}
         </div>
-      )}
+      </details>
     </div>
   )
 }
@@ -478,7 +568,7 @@ export function EvidencePanel({ citationsJson }: { citationsJson: string | null 
   const evidence = useMemo(() => parseEvidence(citationsJson), [citationsJson])
   const counts = evidence.report?.returnedCounts ?? countBySource(evidence.items)
   const summary = Object.entries(counts)
-    .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? key} ${value}`)
+    .map(([key, value]) => `${EVIDENCE_SOURCE_LABELS[key] ?? evidenceSourceLabel(key)} ${value}`)
     .join(' / ')
 
   if (evidence.items.length === 0 && evidence.report === null) {
@@ -493,38 +583,51 @@ export function EvidencePanel({ citationsJson }: { citationsJson: string | null 
       </summary>
       <div className="space-y-2 border-t border-line/60 px-3 py-2">
         <div className="text-[10px] leading-relaxed text-slate-500">
-          可信度排序：已披露（财报/公告）＞ 内部文档 ＞ 待核实（网页）。来源、日期、链接与 chunk_uid
-          均取自检索元数据，模型只选择引用哪一条。
+          可信度排序：官方披露（财报/公告）＞ 内部资料 ＞ 待核实（联网信息）。
         </div>
-        {evidence.items.map((item, index) => (
-          <div key={`${item.chunk_uid}-${index}`} className="rounded-lg border border-line/60 bg-ink/30 px-2 py-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="pill bg-slate-500/15 text-slate-300">
-                {EVIDENCE_SOURCE_LABELS[item.source_type ?? ''] ?? item.source_type ?? '证据'}
-              </span>
-              {item.trust_level !== null && (
-                <span className={`pill ${trustTone(item.trust_level)}`}>
-                  {TRUST_LABELS[item.trust_level] ?? item.trust_level}
+        {evidence.items.map((item, index) => {
+          const displayTitle = item.title && item.title !== 'RAG 片段'
+            ? item.title
+            : evidenceSourceLabel(item.source_type)
+          const formattedSnippet = formatEvidenceSnippet(item.snippet)
+          return (
+            <div key={`${item.chunk_uid}-${index}`} className="rounded-lg border border-line/60 bg-ink/30 px-2.5 py-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="pill bg-slate-500/15 text-slate-300">
+                  {EVIDENCE_SOURCE_LABELS[item.source_type ?? ''] ?? evidenceSourceLabel(item.source_type)}
                 </span>
+                {item.trust_level !== null && (
+                  <span className={`pill ${trustTone(item.trust_level)}`}>
+                    {TRUST_LABELS[item.trust_level] ?? evidenceTrustLabel(item.trust_level)}
+                  </span>
+                )}
+                {item.cited && <span className="pill bg-brand/15 text-sky-300">已引用</span>}
+                <span className="ml-auto text-[10px] text-slate-500">{item.as_of ?? EMPTY}</span>
+              </div>
+              <div className="mt-1 text-[11px] font-medium text-slate-200">{displayTitle}</div>
+              {formattedSnippet !== '' && (
+                <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-400">{formattedSnippet}</p>
               )}
-              {item.cited && <span className="pill bg-brand/15 text-sky-300">模型已引用</span>}
-              <span className="text-slate-500">{item.as_of ?? EMPTY}</span>
-              <span className="ml-auto max-w-[50%] truncate font-mono text-[10px] text-slate-500">{item.chunk_uid}</span>
+              {item.note !== '' && <div className="mt-1 text-[11px] text-slate-400">说明：{item.note}</div>}
+              {item.url !== null && (
+                <a
+                  className="mt-1 block break-all text-[11px] text-brand hover:underline"
+                  href={item.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  打开来源链接 →
+                </a>
+              )}
+              {item.chunk_uid !== '' && (
+                <details className="mt-1 text-[10px] text-slate-500">
+                  <summary className="cursor-pointer select-none hover:text-slate-300">技术详情</summary>
+                  <div className="mt-0.5 break-all font-mono">{item.chunk_uid}</div>
+                </details>
+              )}
             </div>
-            {item.title !== '' && <div className="mt-1 text-[11px] text-slate-200">{item.title}</div>}
-            {item.note !== '' && <div className="mt-1 text-[11px] text-slate-400">引用说明：{item.note}</div>}
-            {item.url !== null && (
-              <a
-                className="mt-1 block break-all text-[11px] text-brand hover:underline"
-                href={item.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {item.url}
-              </a>
-            )}
-          </div>
-        ))}
+          )
+        })}
         {evidence.report !== null && <EvidenceReportPanel report={evidence.report} />}
       </div>
     </details>

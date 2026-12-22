@@ -15,8 +15,10 @@ Hard rules (AGENTS.md / design doc §5.2, §7.10):
   value carried over from another period;
 * amounts are emitted as plain decimal strings in the base unit (元);
 * ``(market, secid)`` is validated before any network call and A/H never merge;
-* the platform models ``HK_STOCK`` as HKD, so that is the snapshot currency even
-  though an issuer may report in another currency (documented convention).
+* top-level ``currency`` is the security trading currency (``HKD`` for ``HK_STOCK``),
+  while each item's ``currency`` is the statement reporting currency (Eastmoney
+  ``GetZYZB`` normalizes ``(元)`` metrics to ``CNY`` unless explicit HKD/USD metadata
+  or headers are present).
 """
 from __future__ import annotations
 
@@ -275,13 +277,14 @@ def _detect_hk_currency(data: dict[str, Any], headers: list[str]) -> str:
         text = str(candidate or "").strip().upper()
         if not text:
             continue
-        if "CNY" in text or "RMB" in text or "人民币" in text:
-            return "CNY"
-        if "USD" in text or "美元" in text:
-            return "USD"
         if "HKD" in text or "港币" in text or "港元" in text:
             return "HKD"
-    return "HKD"
+        if "USD" in text or "美元" in text:
+            return "USD"
+        if "CNY" in text or "RMB" in text or "人民币" in text:
+            return "CNY"
+    # Eastmoney PC_HKF10 GetZYZB emits "(元)" headers normalized into CNY.
+    return "CNY"
 
 
 def _num(value: Any) -> str | None:

@@ -53,6 +53,7 @@ def enriched_citations(model_citations: Any, evidence: list[dict[str, Any]],
             "title": raw.get("title") or "",
             "url": raw.get("url"),
             "as_of": raw.get("as_of"),
+            "snippet": str(raw.get("content") or "").strip()[:260] or None,
             "note": notes.get(uid, ""),
             "cited": uid in notes,
         })
@@ -98,42 +99,86 @@ def parse_stage2_json(text: str) -> dict[str, Any]:
     if not isinstance(scenarios, list) or not scenarios:
         raise Stage2Error("scenarios missing")
 
-    # 服务端自检：模型不可信，三情景的数值/概率/顺序必须在这里先过一遍，
-    # 否则会把 0.0 占位值或错误加权值丢给 Java 的 ValuationContractValidator 再被拒。
-    seen: dict[str, Decimal] = {}
+    # 服务端自检：模型不可信，三情景（区间或点值）/概率/边界/下行压力测试必须在这里先过一遍，
+    # 否则会把占位值、区间倒挂或错误加权值丢给 Java 的 ValuationContractValidator 再被拒。
+    seen: dict[str, tuple[Decimal, Decimal, Decimal]] = {}
+    probs: dict[str, Decimal] = {}
+    any_band = False
     probability_sum = Decimal(0)
     weighted_sum = Decimal(0)
     for scenario in scenarios:
-        if not isinstance(scenario, dict) or "name" not in scenario or "value" not in scenario:
+        if not isinstance(scenario, dict) or "name" not in scenario:
             raise Stage2Error("scenario requires name and value")
         name = str(scenario.get("name") or "").strip().lower()
         if name not in ("bear", "base", "bull"):
             raise Stage2Error(f"unknown scenario name: {name or '(empty)'}")
         if name in seen:
             raise Stage2Error(f"duplicate scenario: {name}")
-        try:
-            value = Decimal(str(scenario["value"]))
-        except (TypeError, ValueError, ArithmeticError) as exc:
-            raise Stage2Error(f"scenario {name} value must be numeric") from exc
-        if value <= 0:
-            raise Stage2Error(f"scenario {name} value must be a positive number (0 is a placeholder)")
+
+        has_band_field = any(scenario.get(k) is not None for k in ("low", "mid", "high"))
+        if has_band_field:
+            any_band = True
+            low = _positive_scenario_decimal(scenario.get("low"), f"scenario {name} low")
+            mid = _positive_scenario_decimal(scenario.get("mid"), f"scenario {name} mid")
+            high = _positive_scenario_decimal(scenario.get("high"), f"scenario {name} high")
+            if not (low <= mid <= high):
+                raise Stage2Error(f"scenario {name} must satisfy low <= mid <= high")
+            if scenario.get("value") is not None:
+                raw_value = _positive_scenario_decimal(scenario.get("value"), f"scenario {name} value")
+                if abs(raw_value - mid) > Decimal("0.01"):
+                    raise Stage2Error(f"scenario {name} value must match mid")
+            scenario["value"] = float(mid)
+        else:
+            if "value" not in scenario:
+                raise Stage2Error("scenario requires name and value")
+            mid = _positive_scenario_decimal(scenario.get("value"), f"scenario {name} value")
+            low = mid
+            high = mid
+
         try:
             probability = Decimal(str(scenario.get("probability", 0)))
         except (TypeError, ValueError, ArithmeticError) as exc:
             raise Stage2Error(f"scenario {name} probability must be numeric") from exc
-        if probability < 0:
+        if not probability.is_finite() or probability < 0:
             raise Stage2Error(f"scenario {name} probability must be non-negative")
-        seen[name] = value
+        seen[name] = (low, mid, high)
+        probs[name] = probability
         probability_sum += probability
-        weighted_sum += (value * probability / Decimal(100)).quantize(Decimal("0.000001"))
+        weighted_sum += (mid * probability / Decimal(100)).quantize(
+            Decimal("0.000001"), rounding=ROUND_HALF_UP
+        )
 
     for required in ("bear", "base", "bull"):
         if required not in seen:
             raise Stage2Error(f"scenario {required} is required")
-    if seen["bear"] > seen["base"] or seen["base"] > seen["bull"]:
+    bear_low, bear_mid, bear_high = seen["bear"]
+    _, base_mid, _ = seen["base"]
+    bull_low, bull_mid, bull_high = seen["bull"]
+    if bear_mid > base_mid or base_mid > bull_mid:
         raise Stage2Error("scenario ordering must satisfy bear <= base <= bull")
+    if any_band:
+        if bear_mid >= base_mid or base_mid >= bull_mid:
+            raise Stage2Error("scenario mids must satisfy bear < base < bull")
+        if bear_high > base_mid or base_mid > bull_low:
+            raise Stage2Error("scenario bands must satisfy bear.high <= base.mid <= bull.low")
     if abs(probability_sum - Decimal(100)) > Decimal("0.01"):
         raise Stage2Error(f"scenario probabilities must sum to 100, got {probability_sum}")
+
+    stress = data.get("downside_stress")
+    if stress is not None:
+        if not isinstance(stress, dict):
+            raise Stage2Error("downside_stress must be an object")
+        stress_value = _positive_scenario_decimal(stress.get("value"), "downside_stress value")
+        if stress_value > bear_mid or stress_value >= base_mid:
+            raise Stage2Error("downside_stress value must be <= bear.mid and < base.mid")
+        if stress.get("thesis_survives") is not None and not isinstance(stress.get("thesis_survives"), bool):
+            raise Stage2Error("downside_stress thesis_survives must be a boolean or null")
+
+    if "uncertainty" in data and data.get("uncertainty") is not None:
+        level = str(data.get("uncertainty") or "").strip().upper()
+        if level not in ("LOW", "MEDIUM", "HIGH"):
+            raise Stage2Error("uncertainty must be LOW, MEDIUM, or HIGH")
+        data["uncertainty"] = level
 
     if "currency" not in data:
         raise Stage2Error("currency missing")
@@ -141,8 +186,31 @@ def parse_stage2_json(text: str) -> dict[str, Any]:
 
     # 加权现值不再信任模型算术：由服务端按与 Java 相同口径（逐项 6 位、最后 3 位 HALF_UP）复算
     recomputed = weighted_sum.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    if recomputed < bear_low or recomputed > bull_high:
+        raise Stage2Error("weighted_value must lie within bear.low..bull.high")
     data["weighted_value"] = float(recomputed)
+
+    flags: list[str] = []
+    if any_band and any((hi - lo) / md > Decimal("1.0") for lo, md, hi in seen.values()):
+        flags.append("range_too_wide")
+    prob_tuple = [probs["bear"], probs["base"], probs["bull"]]
+    if prob_tuple in ([Decimal(20), Decimal(60), Decimal(20)], [Decimal(25), Decimal(50), Decimal(25)]):
+        flags.append("default_probabilities")
+    if flags:
+        data["quality_flags"] = flags
     return data
+
+
+def _positive_scenario_decimal(raw: Any, label: str) -> Decimal:
+    if isinstance(raw, bool):
+        raise Stage2Error(f"{label} must be numeric")
+    try:
+        value = Decimal(str(raw))
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        raise Stage2Error(f"{label} must be numeric") from exc
+    if not value.is_finite() or value <= 0:
+        raise Stage2Error(f"{label} must be a positive number (0 is a placeholder)")
+    return value
 
 
 class TwoStageValuationRunner:
@@ -254,6 +322,9 @@ class TwoStageValuationRunner:
                 # 输出被 max_tokens 截断（如 thinking 占满预算）时不能误判成「证据不足」
                 return build("FAILED", errorCode="STAGE1_EMPTY",
                              errorMessage=f"Stage 1 未返回可用纪要（finish_reason={stage1.finish_reason or 'unknown'}）")
+            if "<tool_call" in stage1_text.lower() or "dsml|" in stage1_text.lower():
+                return build("FAILED", errorCode="STAGE1_INCOMPLETE",
+                             errorMessage="Stage 1 停留在未执行的工具调用文本，未生成估值报告")
             if "EVIDENCE_INSUFFICIENT" in stage1_text:
                 return build("FAILED", errorCode="EVIDENCE_INSUFFICIENT",
                              errorMessage=f"Stage 1 无有效证据（{summarize_report(report)}），拒绝生成估值")
