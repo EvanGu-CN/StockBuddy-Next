@@ -19,6 +19,14 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Any, AsyncIterator, Awaitable, Callable
 
+from agent.ask_context import (
+    MAX_HISTORY_MESSAGES,
+    QueryRewriteResult,
+    classify_ask_intent,
+    compress_history,
+    normalize_history,
+    rewrite_retrieval_query,
+)
 from core.llm_client import LLMError
 from core.llm_provider import ByokProfileError, ResolvedLLM, make_task_resolver
 from core.llm_router import bind_llm_route
@@ -26,7 +34,6 @@ from core.number_format import currency_label, format_amount_in_yi, period_label
 from rag.hybrid_retriever import validate_scope
 
 PROMPT_VERSION = "ask-dyp-v1"
-MAX_HISTORY_MESSAGES = 12
 
 SYSTEM_PROMPT = """你是「问段永平」式的价值投资对话助手，遵循以下思考框架：
 1. 本分与长期主义：先看企业本身，再看价格；买股票就是买公司的一部分；
@@ -119,7 +126,8 @@ class AskDypRunner:
                  top_k: int = 6,
                  llm_resolver: Callable[[dict[str, Any]], Awaitable[ResolvedLLM]] | None = None,
                  fundamental_provider: Any | None = None,
-                 max_tokens: int | None = 4096) -> None:
+                 max_tokens: int | None = 4096,
+                 enable_llm_context_ops: bool = True) -> None:
         self._retriever = retriever
         self._llm = llm_client
         self._quote_provider = quote_provider
@@ -128,10 +136,12 @@ class AskDypRunner:
         self._fundamental_provider = fundamental_provider
         self._max_tokens = (None if max_tokens is None or int(max_tokens) <= 0
                             else max(200, int(max_tokens)))
+        self._enable_llm_context_ops = bool(enable_llm_context_ops)
 
     async def stream(self, request: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         market = str(request.get("market") or "").strip()
         secid = str(request.get("secid") or "").strip()
+        stock_name = str(request.get("stock_name") or "").strip()
         question = str(request.get("question") or "").strip()
         if not question:
             yield _event("error", {"code": "QUESTION_EMPTY", "message": "问题不能为空"})
@@ -145,16 +155,6 @@ class AskDypRunner:
                 yield _event("error", {"code": "INVALID_SCOPE", "message": str(exc)})
                 return
 
-        hits = [] if unbound else self._retrieve(question, market, secid, request.get("user_id"))
-        fundamentals_item = None if unbound else await self._fundamentals(
-            market, secid, str(request.get("stock_name") or "")
-        )
-        citations = [_citation(hit) for hit in hits]
-        if fundamentals_item is not None:
-            citations.insert(0, fundamentals_item["citation"])
-        for citation in citations:
-            yield _event("citation", citation)
-
         try:
             resolved = await self._llm_resolver(request)
         except ByokProfileError as exc:
@@ -165,14 +165,74 @@ class AskDypRunner:
             yield _event("error", {"code": "LLM_UNAVAILABLE", "message": "未配置可用的推理模型"})
             return
 
-        quote = {} if unbound else await self._quote(market, secid, request.get("quote_snapshot"))
-        quote_item = None if unbound else self._quote_citation(market, secid, str(request.get("stock_name") or ""), quote)
+        history = normalize_history(request.get("history") or [])
+        intent = classify_ask_intent(
+            question,
+            unbound=unbound,
+            stock_name=stock_name,
+            secid=secid,
+        )
+        aux_prompt_tokens = 0
+        aux_completion_tokens = 0
+
+        if intent.need_rag:
+            rewrite_res = await rewrite_retrieval_query(
+                question,
+                history,
+                stock_name=stock_name,
+                llm=llm,
+                enable_llm=self._enable_llm_context_ops,
+                deadline_epoch_ms=request.get("deadline_epoch_ms"),
+            )
+            aux_prompt_tokens += int(rewrite_res.usage.get("prompt_tokens", 0) or 0)
+            aux_completion_tokens += int(rewrite_res.usage.get("completion_tokens", 0) or 0)
+            hits = self._retrieve(rewrite_res.query, market, secid, request.get("user_id"))
+        else:
+            rewrite_res = QueryRewriteResult(query=question, rewritten=False, method="none")
+            hits = []
+
+        fundamentals_item = (
+            await self._fundamentals(market, secid, stock_name)
+            if intent.need_fundamentals
+            else None
+        )
+        citations = [_citation(hit) for hit in hits]
+        if fundamentals_item is not None:
+            citations.insert(0, fundamentals_item["citation"])
+        for citation in citations:
+            yield _event("citation", citation)
+
+        quote = (
+            await self._quote(market, secid, request.get("quote_snapshot"))
+            if intent.need_quote
+            else {}
+        )
+        quote_item = (
+            self._quote_citation(market, secid, stock_name, quote)
+            if intent.need_quote
+            else None
+        )
         if quote_item is not None:
             citations.insert(1 if fundamentals_item is not None else 0, quote_item["citation"])
             yield _event("citation", quote_item["citation"])
+
+        compressed = await compress_history(
+            history,
+            llm=llm,
+            stock_name=stock_name,
+            enable_llm=self._enable_llm_context_ops,
+            deadline_epoch_ms=request.get("deadline_epoch_ms"),
+        )
+        aux_prompt_tokens += int(compressed.usage.get("prompt_tokens", 0) or 0)
+        aux_completion_tokens += int(compressed.usage.get("completion_tokens", 0) or 0)
+
         messages = self._messages(
             request, market, secid, question, hits, quote,
             unbound=unbound,
+            intent_name=intent.intent,
+            compressed_summary=compressed.summary,
+            compressed_count=compressed.compressed_count,
+            recent_history=compressed.recent,
             fundamentals_line=fundamentals_item["line"] if fundamentals_item else None,
             quote_line=quote_item["line"] if quote_item else None,
         )
@@ -216,14 +276,26 @@ class AskDypRunner:
             })
             return
 
+        final_usage = _usage(usage)
+        final_usage["promptTokens"] += aux_prompt_tokens
+        final_usage["completionTokens"] += aux_completion_tokens
         yield _event("done", {
             "content": answer,
             "citations": citations,
-            "usage": _usage(usage),
+            "usage": final_usage,
             "modelName": model_name,
             "promptVersion": PROMPT_VERSION,
             "market": None if unbound else market,
             "secid": None if unbound else secid,
+            "contextMeta": {
+                "intent": intent.intent,
+                "rewrittenQuery": rewrite_res.query if rewrite_res.rewritten else None,
+                "rewriteMethod": rewrite_res.method,
+                "historyTotal": compressed.total_count,
+                "historyKept": len(compressed.recent),
+                "historyCompressed": compressed.compressed_count,
+                "summaryMethod": compressed.method,
+            },
         })
 
     # ------------------------------------------------------------------ internals
@@ -355,23 +427,42 @@ class AskDypRunner:
 
     def _messages(self, request: dict[str, Any], market: str, secid: str, question: str,
                   hits: list[dict[str, Any]], quote: dict[str, Any],
-                  *, unbound: bool = False, fundamentals_line: str | None = None,
+                  *, unbound: bool = False, intent_name: str = "COMPANY_RESEARCH",
+                  compressed_summary: str = "", compressed_count: int = 0,
+                  recent_history: list[dict[str, str]] | None = None,
+                  fundamentals_line: str | None = None,
                   quote_line: str | None = None) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        history = request.get("history") or []
-        if isinstance(history, list):
-            for item in history[-MAX_HISTORY_MESSAGES:]:
-                if not isinstance(item, dict):
-                    continue
-                role = str(item.get("role") or "").lower()
-                content = str(item.get("content") or "").strip()
-                if role in ("user", "assistant") and content:
-                    messages.append({"role": role, "content": content})
+        if compressed_summary:
+            messages.append({
+                "role": "system",
+                "content": (
+                    f"【更早对话滚动摘要（共压缩 {compressed_count} 条历史消息，"
+                    "仅作上下文延续，不替代下方最新证据）】\n" + compressed_summary
+                ),
+            })
+        if recent_history is not None:
+            history_slice = recent_history
+        else:
+            history_slice = normalize_history(request.get("history") or [])[-MAX_HISTORY_MESSAGES:]
+        for item in history_slice:
+            messages.append({"role": item["role"], "content": item["content"]})
 
         if unbound:
             context_lines = [
                 "模式：自由理念问答（未绑定单一公司上下文，聚焦价值投资原则、商业模式与风险框架讨论；"
                 "严禁编造具体公司财报数字，严禁给出任何具体买入价、卖出价、目标价或分档建议）"
+            ]
+        elif intent_name == "CHITCHAT":
+            context_lines = [
+                f"当前会话标的：{request.get('stock_name') or '—'}（{market} {secid}）",
+                "模式：日常寒暄/确认（无需引用财报或提示证据不足，请简短自然回应并引导继续讨论）",
+            ]
+        elif intent_name == "PHILOSOPHY_GENERAL":
+            context_lines = [
+                f"当前会话标的：{request.get('stock_name') or '—'}（{market} {secid}）",
+                "模式：通用投资理念问答（聚焦价值投资原则讨论，无需硬套单公司数据或抱怨证据不足；"
+                "严禁编造具体公司财报数字，严禁给出任何具体买入价、卖出价、目标价或分档建议）",
             ]
         else:
             context_lines = [f"标的：{request.get('stock_name') or '—'}（{market} {secid}）"]
