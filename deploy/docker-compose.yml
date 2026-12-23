@@ -111,6 +111,71 @@ services:
       - mysql_data:/var/lib/mysql
     profiles: ["bundled-mysql"]
 
+  ai-engine:
+    build:
+      context: ../services/ai-engine
+      dockerfile: Dockerfile
+    container_name: sb2-ai-engine
+    ports:
+      - "8091:8091"
+    environment:
+      MYSQL_HOST: "${MYSQL_HOST:-host.docker.internal}"
+      MYSQL_PORT: "${MYSQL_PORT:-3306}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-stockbuddy_v2}"
+      MYSQL_USERNAME: "${MYSQL_USERNAME:-root}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-change_me}"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-stockbuddy_redis_pwd}"
+      KAFKA_BOOTSTRAP: "kafka:29092"
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      INTERNAL_HMAC_SECRET: "${INTERNAL_HMAC_SECRET:-change_me_internal_hmac_secret}"
+      AI_PROFILE_ENCRYPTION_KEY: "${AI_PROFILE_ENCRYPTION_KEY:-}"
+      LLM_API_BASE: "${LLM_API_BASE:-https://api.deepseek.com/v1}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek-chat}"
+      LLM_FALLBACK_API_BASE: "${LLM_FALLBACK_API_BASE:-https://api.deepseek.com/v1}"
+      LLM_FALLBACK_API_KEY: "${LLM_FALLBACK_API_KEY:-}"
+      LLM_FALLBACK_MODEL: "${LLM_FALLBACK_MODEL:-deepseek-chat}"
+      MCP_SERVER_TOKEN: "${MCP_SERVER_TOKEN:-}"
+      TAVILY_API_KEY: "${TAVILY_API_KEY:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - redis
+      - kafka
+      - qdrant
+    profiles: ["app"]
+
+  core-api:
+    build:
+      context: ../services/core-api
+      dockerfile: Dockerfile
+    container_name: sb2-core-api
+    ports:
+      - "8081:8081"
+    environment:
+      MYSQL_HOST: "${MYSQL_HOST:-host.docker.internal}"
+      MYSQL_PORT: "${MYSQL_PORT:-3306}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-stockbuddy_v2}"
+      MYSQL_USERNAME: "${MYSQL_USERNAME:-root}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-change_me}"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-stockbuddy_redis_pwd}"
+      KAFKA_BOOTSTRAP: "kafka:29092"
+      AI_ENGINE_BASE_URL: "http://ai-engine:8091"
+      JWT_SECRET: "${JWT_SECRET:-change_me_to_a_long_random_secret_at_least_32_chars}"
+      INTERNAL_HMAC_SECRET: "${INTERNAL_HMAC_SECRET:-change_me_internal_hmac_secret}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - redis
+      - kafka
+      - ai-engine
+    profiles: ["app"]
+
 volumes:
   redis_data:
   kafka_data:
