@@ -15,6 +15,7 @@ from agent.bounded_workspace import (
     decimal_calculate,
 )
 from core.llm_provider import ByokProfileError, make_task_resolver
+from core.llm_router import bind_llm_route
 from evidence.bundle import normalize_bundle
 from evidence.guard import is_untrusted_source, wrap_untrusted
 from rag.grounding_checker import check_grounding
@@ -402,7 +403,7 @@ class ResearchRunner:
         user_parts.append("可用证据块（引用时请原样使用 [chunk_uid]）：\n" + "\n".join(evidence_lines))
         user_parts.append("请撰写扎实、客观、有信息密度的中文研究正文。")
 
-        response = await llm_client.chat(
+        response = await bind_llm_route(llm_client, "strong").chat(
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": "\n\n".join(user_parts)},

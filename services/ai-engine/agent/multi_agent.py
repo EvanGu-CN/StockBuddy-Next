@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from core.llm_router import bind_llm_route
 from evidence.bundle import EvidenceItem
 from rag.freshness import detect_conflicts
 
@@ -409,7 +410,7 @@ class MultiAgentResearchRunner:
                 trace.update(status="DEGRADED", stopReason="token_budget")
                 break
             try:
-                response = await self._llm.chat(
+                response = await bind_llm_route(self._llm, "fast").chat(
                     messages, tools=specs, tool_choice="auto", temperature=0.2,
                     thinking=False, disable_thinking=True, deadline_epoch_ms=deadline,
                     max_tokens=self._max_tokens_per_round,
@@ -525,7 +526,7 @@ class MultiAgentResearchRunner:
                            "不要调用工具，不要输出 Markdown 代码块。",
             }]
             try:
-                response = await self._llm.chat(
+                response = await bind_llm_route(self._llm, "fast").chat(
                     synthesis, tools=None, temperature=0.1, thinking=False,
                     disable_thinking=True, deadline_epoch_ms=deadline,
                     max_tokens=self._worker_synthesis_max_tokens,
@@ -585,7 +586,7 @@ class MultiAgentResearchRunner:
         text = ""
         moderator_gaps: list[str] | None = None
         try:
-            response = await self._llm.chat(
+            response = await bind_llm_route(self._llm, "strong").chat(
                 messages, temperature=0.15, thinking=False, disable_thinking=True,
                 deadline_epoch_ms=deadline, max_tokens=self._moderator_max_tokens,
             )

@@ -14,6 +14,16 @@ from core.config import settings
 class LLMError(RuntimeError):
     """Raised when the upstream LLM call fails."""
 
+    def __init__(self, message: str, *, status_code: int | None = None,
+                 retryable: bool = False) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
+
+
+def _is_retryable_status(status_code: int) -> bool:
+    return status_code in (408, 429) or status_code >= 500
+
 
 @dataclass
 class LLMResponse:
@@ -49,7 +59,7 @@ class LLMClient:
                    tools: list[dict[str, Any]] | None = None,
                    tool_choice: str | None = None) -> LLMResponse:
         if not self._api_key:
-            raise LLMError("LLM API key is not configured")
+            raise LLMError("LLM API key is not configured", retryable=False)
 
         timeout = self._timeout
         if deadline_epoch_ms is not None:
@@ -67,7 +77,7 @@ class LLMClient:
                 return await self._stream(url, payload, headers, timeout)
             return await self._non_stream(url, payload, headers, timeout)
         except httpx.HTTPError as exc:
-            raise LLMError(f"llm http error: {exc}") from exc
+            raise LLMError(f"llm http error: {exc}", retryable=True) from exc
 
     def _payload(self, messages: list[dict[str, Any]], *, streaming: bool, temperature: float,
                  web_search: bool, thinking: bool,
@@ -113,7 +123,7 @@ class LLMClient:
         answer only after the usage event arrives.
         """
         if not self._api_key:
-            raise LLMError("LLM API key is not configured")
+            raise LLMError("LLM API key is not configured", retryable=False)
 
         timeout = self._timeout
         if deadline_epoch_ms is not None:
@@ -133,7 +143,10 @@ class LLMClient:
                 async with client.stream("POST", url, json=payload, headers=headers) as response:
                     if response.status_code >= 400:
                         body = (await response.aread()).decode("utf-8", errors="ignore")
-                        raise LLMError(f"llm status {response.status_code}: {body[:200]}")
+                        code = response.status_code
+                        raise LLMError(f"llm status {code}: {body[:200]}",
+                                       status_code=code,
+                                       retryable=_is_retryable_status(code))
                     async for line in response.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -152,7 +165,7 @@ class LLMClient:
                             if delta.get("content"):
                                 yield {"type": "delta", "content": delta["content"]}
         except httpx.HTTPError as exc:
-            raise LLMError(f"llm http error: {exc}") from exc
+            raise LLMError(f"llm http error: {exc}", retryable=True) from exc
         yield {"type": "usage", "usage": usage, "model": model}
 
     async def _non_stream(self, url: str, payload: dict[str, Any], headers: dict[str, str],
@@ -160,11 +173,14 @@ class LLMClient:
         async with self._client(timeout) as client:
             response = await client.post(url, json=payload, headers=headers)
             if response.status_code >= 400:
-                raise LLMError(f"llm status {response.status_code}: {response.text[:200]}")
+                code = response.status_code
+                raise LLMError(f"llm status {code}: {response.text[:200]}",
+                               status_code=code,
+                               retryable=_is_retryable_status(code))
             data = response.json()
         choices = data.get("choices") or []
         if not choices:
-            raise LLMError("llm returned no choices")
+            raise LLMError("llm returned no choices", retryable=True)
         message = choices[0].get("message") or {}
         content = message.get("content") or ""
         response = self._build_response(content, data)
@@ -181,7 +197,10 @@ class LLMClient:
             async with client.stream("POST", url, json=payload, headers=headers) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="ignore")
-                    raise LLMError(f"llm status {response.status_code}: {body[:200]}")
+                    code = response.status_code
+                    raise LLMError(f"llm status {code}: {body[:200]}",
+                                   status_code=code,
+                                   retryable=_is_retryable_status(code))
                 async for line in response.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue

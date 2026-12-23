@@ -109,3 +109,19 @@ async def test_tool_calling_payload_and_tool_calls_are_parsed():
     assert response.tool_calls[0]["function"]["name"] == "rag_search"
     assert response.prompt_tokens == 30
     assert response.completion_tokens == 12
+
+
+async def test_llm_error_classifies_retryable_status_codes():
+    import pytest
+    from core.llm_client import LLMError
+
+    for status, expected_retryable in ((429, True), (503, True), (408, True), (401, False), (400, False)):
+        def handler(request: httpx.Request, code: int = status) -> httpx.Response:
+            return httpx.Response(code, text=f"err {code}")
+
+        client = LLMClient(api_base="http://llm.test/v1", api_key="key", model="m",
+                           transport=httpx.MockTransport(handler))
+        with pytest.raises(LLMError) as exc_info:
+            await client.chat([{"role": "user", "content": "hi"}])
+        assert exc_info.value.status_code == status
+        assert exc_info.value.retryable is expected_retryable

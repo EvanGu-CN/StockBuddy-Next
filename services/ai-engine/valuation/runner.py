@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable
 
 from core.llm_client import LLMError, LLMResponse
 from core.llm_provider import ByokProfileError, ResolvedLLM, make_task_resolver
+from core.llm_router import bind_llm_route
 from evidence.bundle import EvidenceBundle, normalize_bundle, summarize_report
 from valuation.prompts import (COMPREHENSIVE, build_stage1_messages,
                               build_stage2_messages, normalize_mode)
@@ -358,7 +359,9 @@ class TwoStageValuationRunner:
             if resolved.model_name:
                 model_used = resolved.model_name
 
-            bundle = await self._resolve_evidence(task, llm)
+            tier = "fast" if mode == "QUICK" else "strong"
+            evidence_llm = bind_llm_route(llm, tier)
+            bundle = await self._resolve_evidence(task, evidence_llm)
             report = bundle.report
             usage = report.get("tokens") if isinstance(report, dict) else None
             if isinstance(usage, dict):
@@ -368,7 +371,7 @@ class TwoStageValuationRunner:
             evidence = bundle.prompt_items()
 
             stage1_thinking = mode == COMPREHENSIVE and resolved.thinking_enabled and self._stage1_thinking
-            stage1 = await llm.chat(
+            stage1 = await bind_llm_route(llm, tier).chat(
                 build_stage1_messages(task, evidence, mode),
                 streaming=False, web_search=resolved.web_search_enabled,
                 thinking=stage1_thinking, disable_thinking=not stage1_thinking,
@@ -399,7 +402,7 @@ class TwoStageValuationRunner:
                     repairs += 1
                 if await cancelled():
                     return build("CANCELLED", errorCode="TASK_CANCELLED", fullReportMd=stage1_text)
-                response2 = await llm.chat(
+                response2 = await bind_llm_route(llm, "strong").chat(
                     build_stage2_messages(stage1_text, evidence, repair_reason, mode),
                     streaming=False, web_search=False, thinking=False, disable_thinking=True,
                     deadline_epoch_ms=task.get("deadlineEpochMs"),

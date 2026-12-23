@@ -60,6 +60,21 @@ class Settings:
     llm_api_base: str
     llm_api_key: str
     llm_model: str
+    llm_fast_api_base: str
+    llm_fast_api_key: str
+    llm_fast_model: str
+    llm_strong_api_base: str
+    llm_strong_api_key: str
+    llm_strong_model: str
+    llm_fallback_api_base: str
+    llm_fallback_api_key: str
+    llm_fallback_model: str
+    llm_max_retries: int
+    llm_backoff_base_seconds: float
+    llm_backoff_max_seconds: float
+    llm_cb_failure_threshold: int
+    llm_cb_recovery_seconds: float
+    llm_provider_max_concurrency: int
     llm_http_timeout_seconds: float
     llm_report_max_tokens: int | None
     llm_worker_max_tokens: int | None
@@ -122,6 +137,21 @@ def _build() -> Settings:
         llm_api_base=os.getenv("LLM_API_BASE", "https://api.deepseek.com/v1"),
         llm_api_key=os.getenv("LLM_API_KEY", ""),
         llm_model=os.getenv("LLM_MODEL", "deepseek-chat"),
+        llm_fast_api_base=os.getenv("LLM_FAST_API_BASE", "").strip(),
+        llm_fast_api_key=os.getenv("LLM_FAST_API_KEY", "").strip(),
+        llm_fast_model=os.getenv("LLM_FAST_MODEL", "").strip(),
+        llm_strong_api_base=os.getenv("LLM_STRONG_API_BASE", "").strip(),
+        llm_strong_api_key=os.getenv("LLM_STRONG_API_KEY", "").strip(),
+        llm_strong_model=os.getenv("LLM_STRONG_MODEL", "").strip(),
+        llm_fallback_api_base=os.getenv("LLM_FALLBACK_API_BASE", "https://api.deepseek.com/v1").strip(),
+        llm_fallback_api_key=os.getenv("LLM_FALLBACK_API_KEY", "").strip(),
+        llm_fallback_model=os.getenv("LLM_FALLBACK_MODEL", "deepseek-chat").strip(),
+        llm_max_retries=max(0, _int("LLM_MAX_RETRIES", 2)),
+        llm_backoff_base_seconds=max(0.0, _float("LLM_BACKOFF_BASE_SECONDS", 0.5)),
+        llm_backoff_max_seconds=max(0.1, _float("LLM_BACKOFF_MAX_SECONDS", 4.0)),
+        llm_cb_failure_threshold=max(1, _int("LLM_CB_FAILURE_THRESHOLD", 3)),
+        llm_cb_recovery_seconds=max(1.0, _float("LLM_CB_RECOVERY_SECONDS", 30.0)),
+        llm_provider_max_concurrency=max(1, _int("LLM_PROVIDER_MAX_CONCURRENCY", 8)),
         llm_http_timeout_seconds=_float("LLM_HTTP_TIMEOUT_SECONDS", 150.0),
         # 输出上限均支持环境变量覆盖；设为 0 或负数表示不传 max_tokens（不限制输出长度）
         llm_report_max_tokens=_opt_max_tokens("LLM_REPORT_MAX_TOKENS", 8192),

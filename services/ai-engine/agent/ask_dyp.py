@@ -21,6 +21,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from core.llm_client import LLMError
 from core.llm_provider import ByokProfileError, ResolvedLLM, make_task_resolver
+from core.llm_router import bind_llm_route
 from core.number_format import currency_label, format_amount_in_yi, period_label
 from rag.hybrid_retriever import validate_scope
 
@@ -180,7 +181,7 @@ class AskDypRunner:
         usage: dict[str, Any] = {}
         model_name = ""
         try:
-            async for item in llm.stream_events(
+            async for item in bind_llm_route(llm, "fast").stream_events(
                 messages,
                 temperature=0.3,
                 web_search=False,

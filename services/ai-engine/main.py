@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from core import security_crypto
@@ -257,15 +257,14 @@ async def lifespan(app: FastAPI):
     app.state.rag_ingestor = Ingestor(app.state.rag_retriever, metadata_store=mysql_store)
     app.state.filing_sync_service = FilingSyncService(app.state.rag_ingestor)
 
-    # Interactive Ask-DYP channel: retrieval is (market, secid) scoped, the quote snapshot
-    # is read-only context and the model may never output buy/sell tiers.
-    llm_client = None
-    try:
-        from core.llm_client import LLMClient
+    # Interactive Ask-DYP + Kafka runners share one tiered LLMProviderChain with retry,
+    # circuit breaker, fallback, and Prometheus metrics.
+    from core.llm_router import ProviderMetrics, build_default_llm_chain
 
-        llm_client = LLMClient(timeout_seconds=settings.llm_http_timeout_seconds)
-    except Exception as exc:  # no key configured: the endpoint degrades to an error event
-        logger.warning("llm client unavailable: %s", exc)
+    llm_metrics = ProviderMetrics()
+    llm_chain = build_default_llm_chain(settings, metrics=llm_metrics)
+    app.state.llm_metrics = llm_metrics
+    app.state.llm_chain = llm_chain
 
     async def ask_quote_snapshot(market: str, secid: str) -> dict[str, object]:
         result = await app.state.quote_aggregator.fetch([{"market": market, "secid": secid}])
@@ -274,7 +273,7 @@ async def lifespan(app: FastAPI):
 
     from agent.ask_dyp import AskDypRunner
 
-    app.state.ask_dyp_runner = AskDypRunner(app.state.rag_retriever, llm_client,
+    app.state.ask_dyp_runner = AskDypRunner(app.state.rag_retriever, llm_chain,
                                             ask_quote_snapshot,
                                             fundamental_provider=app.state.fundamental_provider,
                                             max_tokens=settings.llm_ask_max_tokens)
@@ -283,7 +282,6 @@ async def lifespan(app: FastAPI):
         try:
             from agent.holding_health import HoldingHealthRunner
             from agent.research_runner import ResearchRunner
-            from core.llm_client import LLMClient
             from core.task_worker import TaskWorker
             from evidence.pipeline import EvidencePipeline
             from evidence.providers import (AnnouncementEvidenceProvider,
@@ -300,7 +298,7 @@ async def lifespan(app: FastAPI):
             from evidence.tools import EvidenceToolbox
             from valuation.runner import TwoStageValuationRunner
 
-            llm_client = LLMClient(timeout_seconds=settings.llm_http_timeout_seconds)
+            llm_client = llm_chain
             from core.search_provider import make_search_resolver
             search_resolver = make_search_resolver(settings.tavily_api_key, settings.tavily_topic)
             tavily_provider = TavilySearchProvider(
@@ -442,6 +440,15 @@ router = APIRouter(prefix="/internal/v1", dependencies=[Depends(require_internal
 @router.get("/health")
 async def health() -> dict[str, object]:
     return {"status": "ok", "service": "ai-engine", "engine_version": settings.engine_version}
+
+
+@router.get("/llm/status")
+async def llm_status(request: Request) -> dict[str, object]:
+    """Return provider routing topology, circuit states, and metrics (no API keys)."""
+    chain = getattr(request.app.state, "llm_chain", None)
+    if chain is None:
+        return {"routes": {}, "providers": [], "metrics": {}}
+    return chain.status_snapshot()
 
 
 @router.post("/quotes/batch")
@@ -840,6 +847,13 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     application.include_router(router)
+
+    @application.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics(request: Request) -> PlainTextResponse:
+        metrics = getattr(request.app.state, "llm_metrics", None)
+        body = metrics.render_prometheus() if metrics is not None else ""
+        return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
     return application
 
 

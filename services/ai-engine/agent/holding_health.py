@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable
 from agent.ask_dyp import contains_forbidden_price_tier
 from core.llm_client import LLMError
 from core.llm_provider import ByokProfileError, ResolvedLLM, make_task_resolver
+from core.llm_router import bind_llm_route
 
 PROMPT_VERSION = "holding-health-v1"
 ENGINE_NAME = "holding-health-deterministic-v1"
@@ -294,7 +295,7 @@ class HoldingHealthRunner:
             {"role": "user", "content": f"持仓分析事实：{facts}\n请给出结构清晰、论据充分的分析要点。"},
         ]
         try:
-            response = await llm.chat(messages, streaming=False, web_search=False,
+            response = await bind_llm_route(llm, "fast").chat(messages, streaming=False, web_search=False,
                                       thinking=False, disable_thinking=True,
                                       max_tokens=self._max_tokens,
                                       deadline_epoch_ms=deadline_epoch_ms)
