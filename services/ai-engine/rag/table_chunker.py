@@ -132,18 +132,28 @@ def parse_page(page: Any, doc_uid: str, chunk_size: int = 500, overlap: int = 50
 
 
 def parse_pdf_bytes(data: bytes, doc_uid: str, chunk_size: int = 500,
-                    overlap: int = 50) -> tuple[list[ParsedChunk], int]:
-    """Parse an entire PDF. Returns ``(chunks, page_count)``; parse failures yield ``([], 0)``."""
+                    overlap: int = 50,
+                    max_pages: int | None = None) -> tuple[list[ParsedChunk], int]:
+    """Parse a PDF (optionally capped to the first ``max_pages`` pages).
+
+    Returns ``(chunks, total_page_count)``; parse failures yield ``([], 0)``.
+    """
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
+            total_pages = len(pdf.pages)
+            target_pages = (
+                pdf.pages[:max_pages]
+                if max_pages is not None and int(max_pages) > 0
+                else pdf.pages
+            )
             chunks: list[ParsedChunk] = []
-            for page in pdf.pages:
+            for page in target_pages:
                 try:
                     chunks.extend(parse_page(page, doc_uid, chunk_size, overlap))
                 except Exception as exc:
                     page_no = getattr(page, "page_number", "?")
                     logger.warning("page %s parse failed: %s", page_no, exc)
-            return chunks, len(pdf.pages)
+            return chunks, total_pages
     except Exception as exc:
         logger.warning("pdfplumber.open failed for doc=%s: %s", doc_uid, exc)
         return [], 0

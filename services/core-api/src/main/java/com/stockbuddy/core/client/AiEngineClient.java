@@ -150,6 +150,15 @@ public class AiEngineClient {
         return post("/internal/v1/rag/ingest", body);
     }
 
+    /**
+     * Trigger official periodic report sync (CNINFO / HKEX) into the shared RAG store.
+     * Deliberately skips retry and the shared circuit breaker so slow PDF parses do not
+     * auto-retry or trip market/quote endpoints.
+     */
+    public Map<String, Object> ragSyncFilings(Object body) {
+        return post("/internal/v1/rag/sync-filings", body);
+    }
+
     @CircuitBreaker(name = "aiEngine")
     @Retry(name = "aiEngine")
     public Map<String, Object> ragSearch(Object body) {

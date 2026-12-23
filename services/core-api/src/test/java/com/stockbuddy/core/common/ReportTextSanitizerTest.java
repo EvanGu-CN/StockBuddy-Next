@@ -66,4 +66,47 @@ class ReportTextSanitizerTest {
                 .containsEntry("b", 2)
                 .hasSize(2);
     }
+
+    @Test
+    void exportMarkdownMapsWrappedChunkUidSuffixAndRemovesUnknownWrappedMarkers() {
+        String citations = "[{\"chunk_uid\":\"fund:158691908efe373f7138\"}]";
+        String markdown = "2025 年归母净利 722.01 亿元 [chunk_uid:158691908efe373f7138]，"
+                + "未知引用 [chunk_uid:deadbeef1234567890ab]。";
+
+        String exported = ReportTextSanitizer.exportMarkdown(markdown, citations);
+
+        assertThat(exported).contains("[1]");
+        assertThat(exported).doesNotContain("chunk_uid");
+        assertThat(exported).doesNotContain("158691908efe373f7138");
+        assertThat(exported).doesNotContain("deadbeef1234567890ab");
+    }
+
+    @Test
+    void cleanSummaryRemovesWrappedAndTruncatedChunkUidMarkers() {
+        String raw = "盈利中枢抬升 [chunk_uid:158691908efe373f7138]，现金流走弱 [chunk_uid:15869";
+
+        String cleaned = ReportTextSanitizer.cleanSummary(raw);
+
+        assertThat(cleaned).isEqualTo("盈利中枢抬升，现金流走弱");
+        assertThat(cleaned).doesNotContain("chunk_uid");
+    }
+
+    @Test
+    void cleanSummaryAndExportHandleFinancialDetailsAndSegmentBreakdownMarkers() {
+        String raw = "三表明细 [findet:abc1234567890def1234]（FINANCIAL_DETAILS）"
+                + "与主营构成 [seg:def1234567890abc1234]（SEGMENT_BREAKDOWN）。";
+        String cleaned = ReportTextSanitizer.cleanSummary(raw);
+
+        assertThat(cleaned).doesNotContain("findet:");
+        assertThat(cleaned).doesNotContain("seg:");
+        assertThat(cleaned).doesNotContain("FINANCIAL_DETAILS");
+        assertThat(cleaned).doesNotContain("SEGMENT_BREAKDOWN");
+        assertThat(cleaned).contains("三表明细").contains("主营构成");
+
+        String citations = "[{\"chunk_uid\":\"findet:abc1234567890def1234\"},"
+                + "{\"chunk_uid\":\"seg:def1234567890abc1234\"}]";
+        String exported = ReportTextSanitizer.exportMarkdown(raw, citations);
+        assertThat(exported).contains("[1]").contains("[2]");
+        assertThat(exported).doesNotContain("findet:").doesNotContain("seg:");
+    }
 }

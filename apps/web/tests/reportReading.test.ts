@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  buildCitationRegistry,
+  CITATION_UID_LIKE_RE,
   formatReportCitationLocation,
   formatReportCitationSource,
   formatReportCitationTitle,
   normalizeReportMarkdown,
   stripLegacyEvidenceSection,
   translateSourceEnums,
+  unwrapCitationToken,
 } from '../src/lib/reportReading.ts'
 
 test('normalizeReportMarkdown drops legacy appendix and translates English enums', () => {
@@ -131,4 +134,37 @@ test('citation source and location never show internal RAG wording', () => {
     }),
     '管理层讨论与分析',
   )
+})
+
+test('CITATION_UID_LIKE_RE and unwrapCitationToken handle wrapped chunk_uid and extra prefixes', () => {
+  assert.equal(CITATION_UID_LIKE_RE.test('chunk_uid:158691908efe373f7138'), true)
+  assert.equal(CITATION_UID_LIKE_RE.test('chunk_uid:fund:158691908efe373f7138'), true)
+  assert.equal(CITATION_UID_LIKE_RE.test('chunk_uid=158691908efe373f7138'), true)
+  assert.equal(CITATION_UID_LIKE_RE.test('fx:abc12345'), true)
+  assert.equal(CITATION_UID_LIKE_RE.test('task:abc12345'), true)
+  assert.equal(unwrapCitationToken('chunk_uid:158691908efe373f7138'), '158691908efe373f7138')
+  assert.equal(unwrapCitationToken('chunk_uid=fund:158691908efe373f7138'), 'fund:158691908efe373f7138')
+  assert.equal(unwrapCitationToken('uid: 158691908efe373f7138'), '158691908efe373f7138')
+})
+
+test('buildCitationRegistry maps wrapped chunk_uid suffix back to canonical citation without duplicates', () => {
+  const citations = [
+    {
+      chunkUid: 'fund:158691908efe373f7138',
+      pageNo: null,
+      sectionPath: null,
+      title: '宁德时代 2025 年报快照',
+      sourceType: 'FUNDAMENTALS',
+      asOf: '2026-12-22',
+    },
+  ]
+  const md = '归母净利 722.01 亿元 [chunk_uid:158691908efe373f7138]，再次提及 [fund:158691908efe373f7138]。'
+  const { indexMap, metaMap, orderedCitations } = buildCitationRegistry(md, citations)
+
+  assert.equal(orderedCitations.length, 1)
+  assert.equal(orderedCitations[0].chunkUid, 'fund:158691908efe373f7138')
+  assert.equal(orderedCitations[0].title, '宁德时代 2025 年报快照')
+  assert.equal(indexMap.get('chunk_uid:158691908efe373f7138'), 1)
+  assert.equal(indexMap.get('fund:158691908efe373f7138'), 1)
+  assert.equal(metaMap.get('chunk_uid:158691908efe373f7138')?.chunkUid, 'fund:158691908efe373f7138')
 })

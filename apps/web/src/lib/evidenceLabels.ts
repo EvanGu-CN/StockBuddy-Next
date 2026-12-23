@@ -12,6 +12,8 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
   OTHER: '文档资料',
   RAG: '内部资料',
   FUNDAMENTALS: '财报数据',
+  FINANCIAL_DETAILS: '三表明细',
+  SEGMENT_BREAKDOWN: '主营构成',
   EXTERNAL_WEB: '联网资料',
   WEB: '联网资料',
   WEB_SEARCH: '联网资料',
@@ -60,6 +62,8 @@ const PROVIDER_SKIP_REASON_LABELS: Record<string, string> = {
   valuation_history_unavailable: '暂无历史估值序列',
   dividend_empty: '暂无分红记录',
   fundamentals_empty: '暂无财报记录',
+  financial_details_unavailable: '暂无三表科目明细',
+  segment_breakdown_unavailable: '暂无主营构成数据',
   fx_unavailable: '暂无法获取参考汇率',
   quote_unavailable: '暂无法获取行情',
   unsupported_market: '当前市场暂不支持',
@@ -205,6 +209,12 @@ export function formatCitationDisplayTitle(
     const parts = uid.split(':')
     const date = parts[3] ?? ''
     return date ? `财报快照（${date}）` : '财报快照'
+  }
+  if (uid.startsWith('findet:')) {
+    return '三表核心科目明细'
+  }
+  if (uid.startsWith('seg:')) {
+    return '主营业务构成'
   }
   if (uid.startsWith('quote:')) {
     return '实时行情快照'

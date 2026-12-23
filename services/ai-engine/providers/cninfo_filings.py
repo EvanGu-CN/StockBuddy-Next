@@ -34,6 +34,9 @@ _HEADERS = {
 
 SOURCE = "CNINFO"
 DEFAULT_TYPE_FILTER = "category_ndbg_szsh;category_bndbg_szsh;"
+PERIODIC_CATEGORY_FILTER = (
+    "category_ndbg_szsh;category_bndbg_szsh;category_sjdbg_szsh;category_yjdbg_szsh"
+)
 _MISSING_TOKENS = ("", "-", "--", "None", "null")
 
 # 按标题关键词分类，便于「自选动态」给出可读的事件类型（不臆造未披露的内容）。
@@ -166,9 +169,13 @@ class CninfoFilings:
         """年度/半年度报告模式，保留给既有研究链路使用。"""
         return await self.fetch_feed(secid, limit=limit, type_filter=type_filter)
 
+    async def fetch_periodic_reports(self, secid: str, limit: int = 20) -> list[dict[str, Any]]:
+        """拉取年报 / 中报 / 一季报 / 三季报定期报告列表。"""
+        return await self.fetch_feed(secid, limit=limit, type_filter=PERIODIC_CATEGORY_FILTER)
+
     async def fetch_feed(self, secid: str, limit: int = 10,
                          type_filter: str = "") -> list[dict[str, Any]]:
-        """``type_filter`` 为空表示全部公告类型（自选动态用）。"""
+        """``type_filter`` 为空表示全部公告类型（通过 ``category`` 参数筛选定期报告）。"""
         _, code = split_secid(secid)
         org_id = await self.resolve_org_id(code)
         if org_id is None:
@@ -187,7 +194,8 @@ class CninfoFilings:
             "searchkey": "",
             "secdate": "",
             "tdate": "",
-            "type": type_filter,
+            "category": type_filter,
+            "type": "",
         }
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:

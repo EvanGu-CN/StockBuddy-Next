@@ -69,7 +69,7 @@ class _FakeLLM:
             tool = {"财务 Agent": "financial_snapshot", "风险 Agent": "rag_search",
                     "估值 Agent": "web_search"}.get(role, "rag_search")
             if role == "财务 Agent" and self.financial_bad_tool:
-                tool = "web_search"
+                tool = "fetch_url"
             return LLMResponse(
                 content="",
                 tool_calls=[{"id": f"call-{role}", "function": {
@@ -137,9 +137,18 @@ async def test_three_workers_run_with_distinct_tools_and_moderator():
 def test_role_tool_whitelists_are_different():
     financial = next(role for role in ROLES if role.key == "financial")
     risk = next(role for role in ROLES if role.key == "risk")
+    valuation = next(role for role in ROLES if role.key == "valuation")
 
-    assert "web_search" not in financial.tools
+    assert "web_search" in financial.tools
+    assert "financial_details" in financial.tools
+    assert "segment_breakdown" in financial.tools
+    assert "fetch_url" not in financial.tools
+    assert "quote_snapshot" not in financial.tools
+    assert "financial_details" in risk.tools
     assert "financial_snapshot" not in risk.tools
+    assert "segment_breakdown" not in risk.tools
+    assert "financial_details" in valuation.tools
+    assert "fetch_url" not in valuation.tools
 
 
 async def test_worker_cannot_call_a_tool_outside_its_whitelist():
@@ -645,3 +654,114 @@ async def test_multi_agent_records_configurable_tool_timeout_and_remaining_gaps(
     result = await runner.run(_task())
     assert result["agentTrace"]["budget"]["toolTimeoutSeconds"] == 18.5
     assert isinstance(result["agentTrace"]["arbitration"]["remainingGaps"], list)
+    assert result["agentTrace"]["arbitration"]["remainingGapsSource"] == "fallback"
+
+
+async def test_phase0_prefetch_caches_shared_baseline_and_keeps_uncited_drop_contract():
+    class _CountingToolbox(_FakeToolbox):
+        def __init__(self):
+            self.counts: dict[str, int] = {}
+
+        async def dispatch(self, name, task, args):
+            self.counts[name] = self.counts.get(name, 0) + 1
+            return await super().dispatch(name, task, args)
+
+    toolbox = _CountingToolbox()
+    llm = _FakeLLM(uncited_risk=True)
+    result = await MultiAgentResearchRunner(llm, toolbox).run(_task())
+
+    # financial_snapshot is prefetched once in Phase 0; financial worker hits cache without re-dispatching
+    assert toolbox.counts.get("financial_snapshot") == 1
+    assert result["agentTrace"]["prefetch"]["tools"] == ["financial_snapshot"]
+    assert result["agentTrace"]["prefetch"]["items"] == 1
+    # Uncited risk worker is still dropped despite baseline evidence existing in prompt
+    assert result["status"] == "PARTIAL_DEGRADED"
+    assert "risk" in result["agentTrace"]["arbitration"]["droppedRoles"]
+
+
+async def test_moderator_team_gaps_tag_is_extracted_sanitized_and_stripped_from_report():
+    class _GapsModeratorLLM(_FakeLLM):
+        async def chat(self, messages, *, tools=None, **kwargs):
+            if tools is None and "仲裁" in messages[0]["content"]:
+                return LLMResponse(
+                    content=(
+                        "## 核心结论与投资画像\n营收稳健 [c-fin]。\n\n"
+                        "## 关键待跟踪指标与证据边界\n详见缺口提示。\n"
+                        '<team_gaps>["内部知识库（rag_search）返回 0 条，未能取得公司原始财报/公告切片，'
+                        '未取得2026年三季报附注中资产减值17.1亿元构成明细",'
+                        '"消费税转嫁协商最新进展尚未披露"]</team_gaps>'
+                    ),
+                    prompt_tokens=40, completion_tokens=50, model="stub-mod",
+                )
+            return await super().chat(messages, tools=tools, **kwargs)
+
+    result = await MultiAgentResearchRunner(_GapsModeratorLLM(), _FakeToolbox()).run(_task())
+    assert "<team_gaps>" not in result["reportMarkdown"]
+    assert "</team_gaps>" not in result["reportMarkdown"]
+    assert result["agentTrace"]["arbitration"]["remainingGapsSource"] == "moderator"
+    gaps = result["agentTrace"]["arbitration"]["remainingGaps"]
+    assert gaps == [
+        "未取得2026年三季报附注中资产减值17.1亿元构成明细",
+        "消费税转嫁协商最新进展尚未披露",
+    ]
+    assert all("rag_search" not in g for g in gaps)
+
+
+async def test_moderator_truncated_team_gaps_tag_is_stripped_and_falls_back():
+    class _TruncatedGapsModeratorLLM(_FakeLLM):
+        async def chat(self, messages, *, tools=None, **kwargs):
+            if tools is None and "仲裁" in messages[0]["content"]:
+                return LLMResponse(
+                    content="## 核心结论与投资画像\n营收稳健 [c-fin]。\n<team_gaps>[\"截断了",
+                    prompt_tokens=20, completion_tokens=20, model="stub-mod",
+                )
+            return await super().chat(messages, tools=tools, **kwargs)
+
+    result = await MultiAgentResearchRunner(_TruncatedGapsModeratorLLM(), _FakeToolbox()).run(_task())
+    assert "<team_gaps>" not in result["reportMarkdown"]
+    assert result["agentTrace"]["arbitration"]["remainingGapsSource"] == "fallback"
+
+
+def test_remaining_team_gaps_filters_covered_details_segments_and_internal_terms():
+    from agent.multi_agent import EvidenceLedger, _remaining_team_gaps
+
+    ledger = EvidenceLedger()
+    ledger.add([
+        EvidenceItem("fd1", "FINANCIAL_DETAILS", TRUST_FILED, "三表明细", "应收存货合同负债",
+                     "A_SHARE", "0.300750", as_of="2026-09-30"),
+        EvidenceItem("sg1", "SEGMENT_BREAKDOWN", TRUST_FILED, "主营构成", "动力电池毛利率20.63%",
+                     "A_SHARE", "0.300750", as_of="2026-06-30"),
+    ])
+    findings = [
+        {"role": "financial", "gaps": [
+            "缺少分产品/分地区收入与毛利率拆分",
+            "缺少2026年三季报应收账款、存货、合同负债明细",
+            "内部知识库（rag_search）返回 0 条，未能取得公司原始财报/公告切片，未取得资产减值17.1亿元的构成明细",
+        ]},
+    ]
+    remaining = _remaining_team_gaps(findings, ledger)
+    assert remaining == ["未取得资产减值17.1亿元的构成明细"]
+
+
+async def test_phase0_warms_up_filing_sync_and_degrades_on_sync_error():
+    calls: list[tuple[str, str]] = []
+
+    class _FakeSync:
+        async def ensure_synced(self, *, market, secid, stock_name, **kwargs):
+            calls.append((market, secid))
+            return {"ingestedCount": 2, "alreadySynced": False}
+
+    runner = MultiAgentResearchRunner(_FakeLLM(), _FakeToolbox(), filing_sync=_FakeSync())
+    result = await runner.run(_task())
+    assert calls == [("A_SHARE", "1.600519")]
+    assert result["agentTrace"]["prefetch"]["ragSynced"] == 2
+    assert result["status"] == "SUCCEEDED"
+
+    class _BrokenSync:
+        async def ensure_synced(self, **_kwargs):
+            raise RuntimeError("cninfo down")
+
+    degraded_runner = MultiAgentResearchRunner(_FakeLLM(), _FakeToolbox(), filing_sync=_BrokenSync())
+    ok_result = await degraded_runner.run(_task())
+    assert ok_result["status"] == "SUCCEEDED"
+    assert ok_result["agentTrace"]["prefetch"]["ragSynced"] == 0

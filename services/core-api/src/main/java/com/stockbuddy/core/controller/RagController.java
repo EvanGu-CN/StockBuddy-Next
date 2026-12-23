@@ -4,6 +4,8 @@ import com.stockbuddy.core.common.ApiResponse;
 import com.stockbuddy.core.controller.dto.RagDocumentView;
 import com.stockbuddy.core.controller.dto.RagSearchRequest;
 import com.stockbuddy.core.controller.dto.RagSearchResponse;
+import com.stockbuddy.core.controller.dto.RagSyncFilingsRequest;
+import com.stockbuddy.core.controller.dto.RagSyncResultView;
 import com.stockbuddy.core.security.UserContext;
 import com.stockbuddy.core.service.RagService;
 import jakarta.validation.Valid;
@@ -57,5 +59,11 @@ public class RagController {
     public ApiResponse<RagSearchResponse> search(@Valid @RequestBody RagSearchRequest request) {
         return ApiResponse.ok(ragService.search(UserContext.requireUserId(), request.query(),
                 request.market(), request.secid(), request.topK()));
+    }
+
+    @PostMapping("/sync-filings")
+    public ApiResponse<RagSyncResultView> syncFilings(@Valid @RequestBody RagSyncFilingsRequest request) {
+        return ApiResponse.ok(ragService.syncFilings(UserContext.requireUserId(), request.market(),
+                request.secid(), request.stockName(), request.maxDocs()));
     }
 }

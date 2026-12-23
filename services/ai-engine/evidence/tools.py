@@ -21,10 +21,12 @@ import httpx
 from evidence.bundle import TRUST_EXTERNAL, EvidenceItem, dedupe_url, stable_uid
 from evidence.providers import (AnnouncementEvidenceProvider,
                                 DividendEvidenceProvider,
+                                FinancialDetailsEvidenceProvider,
                                 FundamentalEvidenceProvider,
                                 FxEvidenceProvider,
                                 QuoteEvidenceProvider,
                                 RagEvidenceProvider,
+                                SegmentBreakdownEvidenceProvider,
                                 TavilySearchProvider,
                                 ValuationHistoryEvidenceProvider)
 
@@ -147,6 +149,25 @@ _EXTRA_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    "financial_details": {
+        "type": "function",
+        "function": {
+            "name": "financial_details",
+            "description": "读取多期三表核心科目明细（货币资金、应收账款、存货、合同负债、应付账款、"
+                           "有息负债与现金短债比、研发费用、资产/信用减值损失、经营/投资/筹资现金流、"
+                           "资本开支与自由现金流，A 股支持）。不需要参数。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    "segment_breakdown": {
+        "type": "function",
+        "function": {
+            "name": "segment_breakdown",
+            "description": "读取近 3 期中报/年报主营业务构成（分产品、分地区/行业的收入、占比与毛利率，A 股支持）。"
+                           "用于毛利率结构性归因，不需要参数。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 }
 
 
@@ -168,7 +189,9 @@ class EvidenceToolbox:
                  valuation_history_provider: Any = None,
                  announcement_provider: Any = None,
                  dividend_provider: Any = None,
-                 fx_provider: Any = None) -> None:
+                 fx_provider: Any = None,
+                 financial_details_provider: Any = None,
+                 segment_provider: Any = None) -> None:
         self._retriever = retriever
         self._fundamental = fundamental_provider
         self._quote = quote_provider
@@ -176,6 +199,8 @@ class EvidenceToolbox:
         self._announcement = announcement_provider
         self._dividend = dividend_provider
         self._fx = fx_provider
+        self._financial_details = financial_details_provider
+        self._segment = segment_provider
         self._tavily = tavily_provider
         self._http_get = http_get
         self._domains = tuple(str(item or "").strip().lower().lstrip(".")
@@ -196,6 +221,10 @@ class EvidenceToolbox:
             specs.append(_EXTRA_TOOL_SPECS["dividend_history"])
         if self._fx is not None:
             specs.append(_EXTRA_TOOL_SPECS["fx_rate"])
+        if self._financial_details is not None:
+            specs.append(_EXTRA_TOOL_SPECS["financial_details"])
+        if self._segment is not None:
+            specs.append(_EXTRA_TOOL_SPECS["segment_breakdown"])
         return specs
 
     async def dispatch(self, name: str, task: dict[str, Any],
@@ -206,6 +235,10 @@ class EvidenceToolbox:
             return await self._web_search(task, args)
         if name == "financial_snapshot":
             return await self._financial_snapshot(task, args)
+        if name == "financial_details":
+            return await self._financial_details_lookup(task, args)
+        if name == "segment_breakdown":
+            return await self._segment_breakdown(task, args)
         if name == "quote_snapshot":
             return await self._quote_snapshot(task, args)
         if name == "valuation_history":
@@ -253,6 +286,22 @@ class EvidenceToolbox:
 
     async def _financial_snapshot(self, task: dict[str, Any], args: dict[str, Any]):
         provider = FundamentalEvidenceProvider(self._fundamental, limit=8)
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _financial_details_lookup(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._financial_details is None:
+            return [], {"skipped": "no_financial_details_provider"}
+        provider = (self._financial_details if hasattr(self._financial_details, "gather")
+                    else FinancialDetailsEvidenceProvider(self._financial_details, limit=4))
+        outcome = await provider.gather(task)
+        return list(outcome.items), dict(outcome.detail or {})
+
+    async def _segment_breakdown(self, task: dict[str, Any], args: dict[str, Any]):
+        if self._segment is None:
+            return [], {"skipped": "no_segment_provider"}
+        provider = (self._segment if hasattr(self._segment, "gather")
+                    else SegmentBreakdownEvidenceProvider(self._segment, max_periods=3))
         outcome = await provider.gather(task)
         return list(outcome.items), dict(outcome.detail or {})
 

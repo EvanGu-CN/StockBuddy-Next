@@ -63,6 +63,7 @@ class ResearchRunner:
                  multi_agent_max_tool_calls: int = 5,
                  multi_agent_tool_timeout_seconds: float = 15.0,
                  multi_agent_timeout_seconds: float = 180.0,
+                 filing_sync: Any = None,
                  clock: Callable[[], int] | None = None) -> None:
         self._retriever = retriever
         self._engine_version = engine_version
@@ -89,6 +90,7 @@ class ResearchRunner:
                 moderator_max_tokens=report_max_tokens,
                 token_budget_per_worker=worker_token_budget,
                 overall_timeout_seconds=multi_agent_timeout_seconds,
+                filing_sync=filing_sync,
                 clock=clock)
 
     async def run(self, task: dict[str, Any],

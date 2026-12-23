@@ -37,6 +37,7 @@ import type {
   QuoteRefreshResult,
   RagDocument,
   RagSearchResult,
+  RagSyncResult,
   ResearchReportDetail,
   ResearchLibraryItem,
   ResearchRunDetail,
@@ -402,6 +403,8 @@ export const api = {
       request<RagDocument>('/api/v2/rag/documents', { method: 'POST', body: form }, UPLOAD_TIMEOUT_MS),
     search: (query: string, market: Market, secid: string, topK = 8) =>
       request<RagSearchResult>('/api/v2/rag/search', json({ query, market, secid, topK })),
+    syncFilings: (payload: { market: Market; secid: string; stockName: string; maxDocs?: number }) =>
+      request<RagSyncResult>('/api/v2/rag/sync-filings', json(payload), UPLOAD_TIMEOUT_MS),
   },
   research: {
     create: (payload: {

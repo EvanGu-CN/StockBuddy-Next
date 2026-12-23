@@ -16,7 +16,8 @@ public record RagDocumentView(
         String fileName,
         Integer pageCount,
         String status,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        boolean shared
 ) {
 
     public static RagDocumentView from(RagDocument document) {
@@ -24,6 +25,6 @@ public record RagDocumentView(
                 document.getId(), document.getDocUid(), document.getMarket(), document.getSecid(),
                 document.getStockName(), document.getFiscalPeriod(), document.getSourceType(),
                 document.getTitle(), document.getFileName(), document.getPageCount(),
-                document.getStatus(), document.getCreatedAt());
+                document.getStatus(), document.getCreatedAt(), document.getUserId() == null);
     }
 }

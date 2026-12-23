@@ -42,7 +42,10 @@ const ROLE_STATUS_LABELS: Record<string, string> = {
 
 const TOOL_LABELS: Record<string, string> = {
   financial_snapshot: '财报快照',
+  financial_details: '三表明细',
+  segment_breakdown: '主营构成',
   quote_snapshot: '实时行情',
+  valuation_history: '历史估值',
   announcements: '公司公告',
   dividend_history: '分红记录',
   fx_rate: '参考汇率',
@@ -155,6 +158,12 @@ export default function AgentTracePanel({ traceJson }: { traceJson?: string | nu
         {moderator !== undefined && <RoleCard role={moderator} />}
       </div>
       <div className="num mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-muted">
+        {trace.prefetch !== undefined && trace.prefetch.items > 0 && (
+          <span>预取基线 {trace.prefetch.items} 条</span>
+        )}
+        {trace.prefetch !== undefined && (trace.prefetch.ragSynced ?? 0) > 0 && (
+          <span>自动同步财报 {trace.prefetch.ragSynced} 份</span>
+        )}
         <span>证据账本 {trace.ledger.total} 条 / 采用 {trace.ledger.used} 条</span>
         <span>支持角色 {supportedRoles.join('、') || '—'}</span>
         <span>未支持 {droppedRoles.join('、') || '无'}</span>

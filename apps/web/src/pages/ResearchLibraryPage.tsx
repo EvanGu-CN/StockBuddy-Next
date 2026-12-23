@@ -20,7 +20,14 @@ import { clearDraft, draftSlot, loadDraft, saveDraft, useUnsavedGuard } from '..
 import { errorText } from '../lib/errors'
 import { EMPTY, formatDateTime, formatMoneyPrice, formatNumber } from '../lib/format'
 import { formatLibrarySummary, formatResearchTitle, RESEARCH_SOURCE_LABELS as SOURCE_LABELS } from '../lib/research'
-import { translateSourceEnums } from '../lib/reportReading'
+import { formatEvidenceSnippet } from '../lib/evidenceLabels'
+import {
+  buildCitationRegistry,
+  formatReportCitationTitle,
+  parseCitations,
+  sourceTypeLabel,
+  translateSourceEnums,
+} from '../lib/reportReading'
 import { displayStockCode, normalizeStockSearchQuery, toInternalSecid, uncertaintyLabel } from '../lib/stockCode'
 
 const IMPORT_DRAFT_KEY = draftSlot('research-import')
@@ -69,6 +76,14 @@ function ValuationDetailPanel({
   onApplyClick: () => void
 }) {
   const { openCompany } = useCompanyDrawer()
+  const [openCitation, setOpenCitation] = useState<string | null>(null)
+  const [hideCitations, setHideCitations] = useState(false)
+  const rawCitations = useMemo(() => parseCitations(detail.citationsJson), [detail.citationsJson])
+  const { indexMap, metaMap } = useMemo(
+    () => buildCitationRegistry(detail.fullReportMd ?? '', rawCitations),
+    [detail.fullReportMd, rawCitations],
+  )
+  const activeCitation = openCitation !== null ? (metaMap.get(openCitation) ?? null) : null
   const refBuy = detail.referenceBuy ?? []
   const refSell = detail.referenceSell ?? []
   const hasLadder = refBuy.length > 0 || refSell.length > 0
@@ -201,13 +216,83 @@ function ValuationDetailPanel({
       </div>
 
       <div className="space-y-2">
-        <div className="label">深度取证分析纪要</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="label mb-0">深度取证分析纪要</div>
+          {detail.fullReportMd && detail.fullReportMd.trim() !== '' && (
+            <button
+              type="button"
+              onClick={() => {
+                setHideCitations((prev) => !prev)
+                setOpenCitation(null)
+              }}
+              className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-fg transition hover:border-ai-border hover:text-ai"
+            >
+              {hideCitations ? '显示角标 [1]' : '隐藏角标'}
+            </button>
+          )}
+        </div>
         {!detail.fullReportMd || detail.fullReportMd.trim() === '' ? (
           <div className="text-xs text-fg-muted">该估值未保留深度取证纪要。</div>
         ) : (
           <>
+            {activeCitation !== null && (
+              <div className="sticky top-2 z-20 rounded-xl border border-ai-border bg-panel p-3.5 shadow-md">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-ai px-1.5 font-mono text-[11px] font-semibold text-white">
+                      {activeCitation.index}
+                    </span>
+                    <span className="pill bg-ai-bg text-ai">
+                      {sourceTypeLabel(activeCitation.sourceType, activeCitation.chunkUid)}
+                    </span>
+                    <span className="font-semibold text-fg">
+                      {formatReportCitationTitle(activeCitation)}
+                    </span>
+                    {activeCitation.asOf && (
+                      <span className="num text-fg-muted">{activeCitation.asOf}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenCitation(null)}
+                    className="shrink-0 rounded-md border border-line px-2 py-0.5 text-[11px] text-fg-muted hover:text-fg"
+                  >
+                    关闭
+                  </button>
+                </div>
+                {activeCitation.snippet && (
+                  <div className="mt-2 rounded-lg bg-surface px-3 py-2 text-xs leading-relaxed text-fg">
+                    {formatEvidenceSnippet(activeCitation.snippet)}
+                  </div>
+                )}
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
+                  <details className="text-[10px] text-fg-muted">
+                    <summary className="cursor-pointer select-none hover:text-fg">技术编号</summary>
+                    <span className="mt-0.5 block break-all font-mono text-fg">{activeCitation.chunkUid}</span>
+                  </details>
+                  {activeCitation.url && /^https?:\/\//i.test(activeCitation.url) && (
+                    <a
+                      href={activeCitation.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-ai underline"
+                    >
+                      打开原始来源链接 →
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="rounded-xl border border-line bg-surface p-4">
-              <MarkdownView content={translateSourceEnums(detail.fullReportMd)} />
+              <MarkdownView
+                content={translateSourceEnums(detail.fullReportMd)}
+                citationIndexMap={indexMap}
+                citationMetaMap={metaMap}
+                hideCitations={hideCitations}
+                onCitationClick={(uid) =>
+                  setOpenCitation((current) => (current === uid ? null : uid))
+                }
+              />
             </div>
             <details className="rounded-xl border border-line bg-panel px-3 py-2">
               <summary className="cursor-pointer text-xs text-fg-muted hover:text-fg">
@@ -685,6 +770,7 @@ export default function ResearchLibraryPage() {
           )}
           {selectedValuationId > 0 && valuationQuery.data !== undefined && (
             <ValuationDetailPanel
+              key={valuationQuery.data.id}
               detail={valuationQuery.data}
               matchedStock={
                 (watchlistQuery.data ?? []).find(

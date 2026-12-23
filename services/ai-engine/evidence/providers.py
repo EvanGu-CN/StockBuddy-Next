@@ -245,6 +245,196 @@ class FundamentalEvidenceProvider(EvidenceProvider):
         return EvidenceOutcome([item], {"hits": 1, "periods": len(lines)})
 
 
+class FinancialDetailsEvidenceProvider(EvidenceProvider):
+    """Multi-period A-share three-statement core line items condensed into one filed item."""
+
+    name = "financial_details"
+    timeout_seconds = 6.0
+
+    _FIELDS = (
+        ("monetaryFunds", "货币资金"),
+        ("accountsReceivable", "应收账款"),
+        ("noteAccountsReceivable", "应收票据及应收账款"),
+        ("inventory", "存货"),
+        ("prepayment", "预付款项"),
+        ("contractLiab", "合同负债"),
+        ("accountsPayable", "应付账款"),
+        ("shortLoan", "短期借款"),
+        ("noncurrentLiab1Y", "一年内到期非流动负债"),
+        ("longLoan", "长期借款"),
+        ("bondPayable", "应付债券"),
+        ("leaseLiab", "租赁负债"),
+        ("shortTermDebt", "短期有息负债合计"),
+        ("interestBearingDebt", "有息负债合计"),
+        ("cashToShortDebt", "现金短债比"),
+        ("totalAssets", "总资产"),
+        ("totalLiabilities", "总负债"),
+        ("parentEquity", "归母净资产"),
+        ("loanAdvance", "发放贷款及垫款"),
+        ("acceptDeposit", "吸收存款"),
+        ("researchExpense", "研发费用"),
+        ("assetImpairmentIncome", "资产减值损失(负为损失)"),
+        ("creditImpairmentIncome", "信用减值损失(负为损失)"),
+        ("assetImpairmentLoss", "资产减值损失"),
+        ("creditImpairmentLoss", "信用减值损失"),
+        ("operatingCashFlow", "经营现金流净额"),
+        ("investingCashFlow", "投资现金流净额"),
+        ("financingCashFlow", "筹资现金流净额"),
+        ("capex", "资本开支(构建长期资产)"),
+        ("freeCashFlow", "自由现金流(经营现金流-资本开支)"),
+    )
+    _RATIO_FIELDS = frozenset({"cashToShortDebt"})
+
+    def __init__(self, provider: Any, limit: int = 4) -> None:
+        self._provider = provider
+        self._limit = max(1, min(int(limit or 4), 6))
+
+    @classmethod
+    def _format_metric(cls, key: str, value: Any) -> str:
+        raw = str(value).strip()
+        if key in cls._RATIO_FIELDS:
+            try:
+                return f"{Decimal(raw).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}倍"
+            except (InvalidOperation, ValueError):
+                return raw
+        formatted = format_amount_in_yi(raw, unit="亿元")
+        return formatted if formatted is not None else f"{raw}元"
+
+    async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
+        if self._provider is None:
+            return EvidenceOutcome([], {"skipped": "no_financial_details_provider"})
+        market, secid, name = _scope(task)
+        if not market or not secid:
+            return EvidenceOutcome([], {"error": "missing_scope"})
+        if market != MARKET_A_SHARE:
+            return EvidenceOutcome([], {"skipped": "unsupported_market"})
+        try:
+            payload = await self._provider.fetch(market, secid, limit=self._limit)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("financial details lookup failed: %s", exc)
+            return EvidenceOutcome([], {"error": f"{type(exc).__name__}"})
+
+        rows = [row for row in (payload or {}).get("items") or [] if isinstance(row, dict)]
+        if not rows:
+            reason = _text((payload or {}).get("error")) or "financial_details_unavailable"
+            return EvidenceOutcome([], {"skipped": reason})
+
+        lines: list[str] = []
+        for row in rows[:self._limit]:
+            metrics = "，".join(
+                f"{label}={self._format_metric(key, row[key])}"
+                for key, label in self._FIELDS
+                if row.get(key) not in (None, "")
+            )
+            if metrics:
+                row_currency = row.get("currency") or (payload or {}).get("currency") or "CNY"
+                lines.append(
+                    f"{row.get('reportDate')}（{period_label(row.get('reportType'))}，{currency_label(row_currency)}）：{metrics}"
+                )
+        if not lines:
+            return EvidenceOutcome([], {"skipped": "financial_details_unavailable"})
+
+        latest_date = _text(rows[0].get("reportDate"))
+        org_type = _text((payload or {}).get("orgType"))
+        header_note = f"机构口径={org_type}；" if org_type else ""
+        footer = "（注：减值项目保留东财原始正负号口径；银行/保险/券商不计算企业有息负债与自由现金流）"
+        item = EvidenceItem(
+            chunk_uid=stable_uid("findet", market, secid, latest_date),
+            source_type="FINANCIAL_DETAILS",
+            trust_level=TRUST_FILED,
+            title=f"{name or secid} 三表核心科目明细（最新报告期 {latest_date}）",
+            content=header_note + "；".join(lines) + footer,
+            market=market,
+            secid=secid,
+            as_of=latest_date or None,
+        )
+        return EvidenceOutcome([item], {"hits": 1, "periods": len(lines), "orgType": org_type or None})
+
+
+class SegmentBreakdownEvidenceProvider(EvidenceProvider):
+    """A-share main business breakdown (by product / region / industry) with gross margin."""
+
+    name = "segment_breakdown"
+    timeout_seconds = 5.0
+
+    def __init__(self, provider: Any, max_periods: int = 3) -> None:
+        self._provider = provider
+        self._max_periods = max(1, min(int(max_periods or 3), 4))
+
+    @staticmethod
+    def _format_entries(entries: list[dict[str, Any]]) -> str:
+        parts: list[str] = []
+        for entry in entries:
+            item_name = _text(entry.get("name"))
+            if not item_name:
+                continue
+            rev = entry.get("revenue")
+            rev_text = format_amount_in_yi(rev, unit="亿元") if rev not in (None, "") else None
+            meta: list[str] = []
+            if entry.get("revenueRatioPct") not in (None, ""):
+                meta.append(f"占比{entry['revenueRatioPct']}%")
+            if entry.get("grossMarginPct") not in (None, ""):
+                meta.append(f"毛利率{entry['grossMarginPct']}%")
+            detail = f"（{'，'.join(meta)}）" if meta else ""
+            if rev_text is not None:
+                parts.append(f"{item_name}：收入{rev_text}{detail}")
+            elif meta:
+                parts.append(f"{item_name}{detail}")
+        return "、".join(parts)
+
+    async def gather(self, task: dict[str, Any]) -> EvidenceOutcome:
+        if self._provider is None:
+            return EvidenceOutcome([], {"skipped": "no_segment_provider"})
+        market, secid, name = _scope(task)
+        if not market or not secid:
+            return EvidenceOutcome([], {"error": "missing_scope"})
+        if market != MARKET_A_SHARE:
+            return EvidenceOutcome([], {"skipped": "unsupported_market"})
+        try:
+            payload = await self._provider.fetch(market, secid, max_periods=self._max_periods)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("segment breakdown lookup failed: %s", exc)
+            return EvidenceOutcome([], {"error": f"{type(exc).__name__}"})
+
+        periods = [p for p in (payload or {}).get("periods") or [] if isinstance(p, dict)]
+        if not periods:
+            reason = _text((payload or {}).get("error")) or "segment_breakdown_unavailable"
+            return EvidenceOutcome([], {"skipped": reason})
+
+        lines: list[str] = []
+        for period in periods[:self._max_periods]:
+            report_date = _text(period.get("reportDate"))
+            report_type = period_label(period.get("reportType"))
+            dim_parts: list[str] = []
+            by_product = self._format_entries(list(period.get("byProduct") or []))
+            by_region = self._format_entries(list(period.get("byRegion") or []))
+            by_industry = self._format_entries(list(period.get("byIndustry") or []))
+            if by_product:
+                dim_parts.append(f"【按产品】{by_product}")
+            elif by_industry:
+                dim_parts.append(f"【按行业】{by_industry}")
+            if by_region:
+                dim_parts.append(f"【按地区】{by_region}")
+            if dim_parts:
+                lines.append(f"{report_date}（{report_type}）：" + " ".join(dim_parts))
+        if not lines:
+            return EvidenceOutcome([], {"skipped": "segment_breakdown_unavailable"})
+
+        latest_date = _text(periods[0].get("reportDate"))
+        note = "（注：A股分产品/分地区主营构成仅在中报与年报披露，季报不强制披露分部毛利率）"
+        item = EvidenceItem(
+            chunk_uid=stable_uid("seg", market, secid, latest_date),
+            source_type="SEGMENT_BREAKDOWN",
+            trust_level=TRUST_FILED,
+            title=f"{name or secid} 主营业务构成与毛利率拆分（最新 {latest_date}）",
+            content="；".join(lines) + note,
+            market=market,
+            secid=secid,
+            as_of=latest_date or None,
+        )
+        return EvidenceOutcome([item], {"hits": 1, "periods": len(lines)})
+
+
 class FxEvidenceProvider(EvidenceProvider):
     """HKD/CNY real-time FX snapshot for HK stocks reporting in CNY."""
 

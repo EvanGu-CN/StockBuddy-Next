@@ -1,6 +1,8 @@
 package com.stockbuddy.core.common;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -12,10 +14,14 @@ import java.util.regex.Pattern;
 public final class ReportTextSanitizer {
 
     private static final Pattern MARKER = Pattern.compile(
-            "\\[(?:(?:quote|fund|doc|rag|web|fx|ann|div|valhist|fetched):[^\\]\\s]+"
+            "\\[(?:(?i:chunk_uid|chunkUid|uid)\\s*[:=]\\s*[^\\]\\s]+"
+                    + "|(?:quote|fund|findet|seg|doc|rag|web|fx|ann|div|valhist|fetched|task):[^\\]\\s]+"
                     + "|(?:c|demo)-[A-Za-z0-9_.:-]+"
                     + "|[0-9a-fA-F]{12,}(?:-p\\d+-[ct]\\d+)?"
                     + "|[A-Za-z0-9_.:-]+-p\\d+-[ct]\\d+)\\]");
+
+    private static final Pattern WRAPPER_PREFIX = Pattern.compile(
+            "^(?i:chunk_uid|chunkUid|uid)\\s*[:=]\\s*");
 
     private static final Map<String, String> ENUM_LABELS = enumLabels();
 
@@ -24,7 +30,7 @@ public final class ReportTextSanitizer {
      * 这里在展示前统一清除，避免列表/抽屉出现半个内部 ID（P1-06）。
      */
     private static final Pattern DANGLING_MARKER = Pattern.compile(
-            "\\[(?:quote|fund|doc|rag|web|fx|ann|div|valhist|fetched):[^\\]\\s]*$");
+            "\\[(?:(?i:chunk_uid|chunkUid|uid)\\s*[:=]\\s*[^\\]\\s]*|(?:quote|fund|findet|seg|doc|rag|web|fx|ann|div|valhist|fetched|task):[^\\]\\s]*)$");
 
     private static final Pattern ENUM_RE = Pattern.compile(
             "\\b(" + String.join("|", ENUM_LABELS.keySet()) + ")\\b");
@@ -40,6 +46,8 @@ public final class ReportTextSanitizer {
     private static Map<String, String> enumLabels() {
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put("FUNDAMENTALS", "财报数据");
+        labels.put("FINANCIAL_DETAILS", "三表明细");
+        labels.put("SEGMENT_BREAKDOWN", "主营构成");
         labels.put("EXTERNAL_WEB", "联网资料");
         labels.put("ANNOUNCEMENT", "公告");
         labels.put("DIVIDEND", "分红记录");
@@ -139,18 +147,49 @@ public final class ReportTextSanitizer {
             return null;
         }
         Map<String, Integer> indexByUid = citationIndex(citationsJson);
+        Map<String, Integer> indexBySuffix = uniqueSuffixIndex(indexByUid);
         Matcher matcher = MARKER.matcher(markdown);
         StringBuilder out = new StringBuilder(markdown.length());
         while (matcher.find()) {
             String token = matcher.group();
-            String uid = token.substring(1, token.length() - 1);
-            Integer index = indexByUid.get(uid);
+            String rawUid = token.substring(1, token.length() - 1).trim();
+            Integer index = indexByUid.get(rawUid);
+            if (index == null) {
+                String unwrapped = WRAPPER_PREFIX.matcher(rawUid).replaceFirst("").trim();
+                index = indexByUid.get(unwrapped);
+                if (index == null) {
+                    index = indexBySuffix.get(unwrapped.toLowerCase(Locale.ROOT));
+                }
+            }
             String replacement = index == null ? "" : "[" + index + "]";
             matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(out);
         String cleaned = translateEnums(out.toString());
         return SPACE_BEFORE_PUNCT.matcher(cleaned).replaceAll("$1");
+    }
+
+    private static Map<String, Integer> uniqueSuffixIndex(Map<String, Integer> indexByUid) {
+        Map<String, Integer> counts = new HashMap<>();
+        Map<String, Integer> candidate = new HashMap<>();
+        for (Map.Entry<String, Integer> entry : indexByUid.entrySet()) {
+            String uid = entry.getKey();
+            int colon = uid.indexOf(':');
+            if (colon > 0) {
+                String suffix = uid.substring(colon + 1).toLowerCase(Locale.ROOT);
+                if (suffix.length() >= 8) {
+                    counts.merge(suffix, 1, Integer::sum);
+                    candidate.put(suffix, entry.getValue());
+                }
+            }
+        }
+        Map<String, Integer> unique = new HashMap<>();
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (entry.getValue() == 1) {
+                unique.put(entry.getKey(), candidate.get(entry.getKey()));
+            }
+        }
+        return unique;
     }
 
     public static Map<String, Integer> citationIndex(String citationsJson) {

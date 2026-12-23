@@ -325,7 +325,7 @@ public class ResearchLibraryService {
                 md.append("| ").append(cell(row.name()))
                         .append(" | ").append(cell(row.value()))
                         .append(" | ").append(cell(row.probability()))
-                        .append(" | ").append(cell(row.rationale()))
+                        .append(" | ").append(cell(ReportTextSanitizer.cleanSummary(row.rationale())))
                         .append(" |\n");
             }
             md.append('\n');
@@ -344,7 +344,7 @@ public class ResearchLibraryService {
                         .append(row.cited() ? " / 模型已引用" : "").append("] ")
                         .append(cell(row.title())).append(" — ").append(orDash(row.asOf())).append('\n');
                 if (row.note() != null && !row.note().isBlank()) {
-                    md.append("   - 引用说明：").append(cell(row.note())).append('\n');
+                    md.append("   - 引用说明：").append(cell(ReportTextSanitizer.cleanSummary(row.note()))).append('\n');
                 }
                 if (row.url() != null && !row.url().isBlank()) {
                     md.append("   - 链接：").append(row.url()).append('\n');

@@ -21,6 +21,8 @@ TRUST_ORDER = {TRUST_FILED: 0, TRUST_USER_DOC: 1, TRUST_EXTERNAL: 2}
 SOURCE_LABELS = {
     "RAG": "RAG 文档",
     "FUNDAMENTALS": "财报快照",
+    "FINANCIAL_DETAILS": "三表明细",
+    "SEGMENT_BREAKDOWN": "主营构成",
     "QUOTE": "实时行情快照",
     "VALUATION_HISTORY": "历史估值分位",
     "DIVIDEND": "分红历史",
@@ -33,6 +35,8 @@ SOURCE_LABELS = {
 SHORT_LABELS = {
     "RAG": "RAG",
     "FUNDAMENTALS": "财报",
+    "FINANCIAL_DETAILS": "三表明细",
+    "SEGMENT_BREAKDOWN": "主营构成",
     "QUOTE": "行情",
     "VALUATION_HISTORY": "估值分位",
     "DIVIDEND": "分红",

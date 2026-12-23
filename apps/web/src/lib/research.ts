@@ -5,14 +5,14 @@ import { translateSourceEnums } from './reportReading.ts'
 import { displayStockCode } from './stockCode.ts'
 
 const INTERNAL_CITATION_MARKER_RE =
-  /\[(?:quote|fund|doc|rag|web|fx|ann|div|valhist|fetched):[^\]\s]+\]|\[(?:c|demo)-[A-Za-z0-9_.:-]+\]|\[[0-9a-fA-F]{12,}(?:-p\d+-[ct]\d+)?\]/g
+  /\[(?:chunk_uid|chunkUid|uid)\s*[:=]\s*[^\]\s]+\]|\[(?:quote|fund|doc|rag|web|fx|ann|div|valhist|fetched|task):[^\]\s]+\]|\[(?:c|demo)-[A-Za-z0-9_.:-]+\]|\[[0-9a-fA-F]{12,}(?:-p\d+-[ct]\d+)?\]/gi
 
 /**
  * 历史摘要可能在引用标记中间被截断（如 `… [fund:b6e8`），
  * 这类半截标记没有右括号，需在展示前单独清掉（P1-06）。
  */
 const DANGLING_CITATION_MARKER_RE =
-  /\[(?:quote|fund|doc|rag|web|fx|ann|div|valhist|fetched):[^\]\s]*$/
+  /\[(?:(?:chunk_uid|chunkUid|uid)\s*[:=]\s*[^\]\s]*|(?:quote|fund|doc|rag|web|fx|ann|div|valhist|fetched|task):[^\]\s]*)$/i
 
 /** 清理摘要中的内部引用标记与英文枚举，保证列表/抽屉主视图不暴露内部 ID。 */
 export function cleanReportSummary(raw: string | null | undefined): string {

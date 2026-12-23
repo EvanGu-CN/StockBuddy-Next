@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Awaitable, Callable
@@ -14,6 +15,62 @@ from valuation.prompts import (COMPREHENSIVE, build_stage1_messages,
 
 _FORBIDDEN_KEY_FRAGMENTS = ("buy_price", "sell_price", "buy_level", "sell_level",
                             "buyprices", "sellprices", "buyprice", "sellprice")
+_WRAPPED_UID_RE = re.compile(
+    r"([ \t]*)\[(?:chunk_uid|chunkUid|uid)\s*[:=]\s*([A-Za-z0-9_.:-]+)\]",
+    re.IGNORECASE,
+)
+_WRAPPER_PREFIX_RE = re.compile(r"^(?:chunk_uid|chunkUid|uid)\s*[:=]\s*", re.IGNORECASE)
+
+
+def _build_uid_resolver(evidence: list[dict[str, Any]]) -> Callable[[str], str | None]:
+    """Build exact + unique-suffix resolver against real evidence chunk_uids."""
+    known: set[str] = set()
+    suffix_counts: dict[str, int] = {}
+    suffix_target: dict[str, str] = {}
+    for raw in evidence or []:
+        uid = str(raw.get("chunk_uid") or "").strip()
+        if not uid or uid in known:
+            continue
+        known.add(uid)
+        if ":" in uid:
+            suffix = uid.split(":", 1)[1].lower()
+            if len(suffix) >= 8:
+                suffix_counts[suffix] = suffix_counts.get(suffix, 0) + 1
+                suffix_target[suffix] = uid
+    unique_suffix = {
+        suffix: suffix_target[suffix]
+        for suffix, count in suffix_counts.items()
+        if count == 1
+    }
+
+    def resolve(raw_uid: str) -> str | None:
+        cleaned = (raw_uid or "").strip()
+        if not cleaned:
+            return None
+        if cleaned in known:
+            return cleaned
+        unwrapped = _WRAPPER_PREFIX_RE.sub("", cleaned).strip()
+        if unwrapped in known:
+            return unwrapped
+        return unique_suffix.get(unwrapped.lower())
+
+    return resolve
+
+
+def normalize_stage1_citations(text: str, evidence: list[dict[str, Any]]) -> str:
+    """Rewrite model-wrapped ``[chunk_uid:xxx]`` back to real ``[canonical_uid]``."""
+    if not text:
+        return text
+    resolve = _build_uid_resolver(evidence)
+
+    def _replace(match: re.Match[str]) -> str:
+        leading_ws, inner = match.group(1), match.group(2)
+        canonical = resolve(inner)
+        if canonical:
+            return f"{leading_ws}[{canonical}]"
+        return ""
+
+    return _WRAPPED_UID_RE.sub(_replace, text)
 
 
 class Stage2Error(ValueError):
@@ -27,12 +84,14 @@ def enriched_citations(model_citations: Any, evidence: list[dict[str, Any]],
     模型只被要求返回 ``chunk_uid + note``；来源类型、可信度、标题、链接与日期一律由
     evidence bundle 提供，绝不信任模型自述的来源。
     """
+    resolve_uid = _build_uid_resolver(evidence)
     notes: dict[str, str] = {}
     unmatched: list[dict[str, Any]] = []
     for entry in model_citations or []:
         if not isinstance(entry, dict):
             continue
-        uid = str(entry.get("chunk_uid") or "").strip()
+        raw_uid = str(entry.get("chunk_uid") or "").strip()
+        uid = resolve_uid(raw_uid) or _WRAPPER_PREFIX_RE.sub("", raw_uid).strip()
         note = str(entry.get("note") or "").strip()
         if uid:
             notes[uid] = note
@@ -328,6 +387,7 @@ class TwoStageValuationRunner:
             if "EVIDENCE_INSUFFICIENT" in stage1_text:
                 return build("FAILED", errorCode="EVIDENCE_INSUFFICIENT",
                              errorMessage=f"Stage 1 无有效证据（{summarize_report(report)}），拒绝生成估值")
+            stage1_text = normalize_stage1_citations(stage1_text, evidence)
 
             if await cancelled():
                 return build("CANCELLED", errorCode="TASK_CANCELLED", fullReportMd=stage1_text)

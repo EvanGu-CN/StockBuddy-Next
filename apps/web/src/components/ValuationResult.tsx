@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { EMPTY, formatMoneyPrice, formatPrice } from '../lib/format'
 import { evidenceSourceLabel, evidenceTrustLabel, formatEvidenceSnippet, providerReasonLabel } from '../lib/evidenceLabels'
 import { countEvidenceBySource, resolveAdoptedCounts, resolveAdoptedTotal } from '../lib/evidenceCounts'
+import { cleanReportSummary } from '../lib/research'
 
 /**
  * 估值结果与证据链的只读渲染：AI 估值页与成果库共用同一套解析与展示，
@@ -200,7 +201,7 @@ export function ScenarioCards({
         {scenarios.map((scenario) => {
           const isBase = scenario.name.toLowerCase() === 'base'
           const isOpen = expanded[scenario.name] === true
-          const rationale = scenario.rationale ?? ''
+          const rationale = cleanReportSummary(scenario.rationale)
           const canExpand = (scenario.method?.length ?? 0) > 10 || rationale.length > 24
           return (
             <div
@@ -321,6 +322,8 @@ export interface EvidencePayload {
 export const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
   RAG: '内部资料',
   FUNDAMENTALS: '财报',
+  FINANCIAL_DETAILS: '三表明细',
+  SEGMENT_BREAKDOWN: '主营构成',
   QUOTE: '实时行情',
   VALUATION_HISTORY: '历史估值分位',
   DIVIDEND: '分红历史',
@@ -340,6 +343,8 @@ const PROVIDER_LABELS: Record<string, string> = {
   announcement: '公司公告',
   tavily: '联网搜索',
   financial_snapshot: '财报快照',
+  financial_details: '三表明细',
+  segment_breakdown: '主营构成',
   quote_snapshot: '实时行情',
   announcements: '公司公告',
   dividend_history: '分红历史',
@@ -465,6 +470,8 @@ const PROVIDER_SOURCE_TYPES: Record<string, string> = {
   rag_search: 'RAG',
   fundamentals: 'FUNDAMENTALS',
   financial_snapshot: 'FUNDAMENTALS',
+  financial_details: 'FINANCIAL_DETAILS',
+  segment_breakdown: 'SEGMENT_BREAKDOWN',
   announcement: 'ANNOUNCEMENT',
   web_search: 'EXTERNAL_WEB',
   tavily: 'EXTERNAL_WEB',
@@ -619,6 +626,7 @@ export function EvidencePanel({ citationsJson }: { citationsJson: string | null 
             ? item.title
             : evidenceSourceLabel(item.source_type)
           const formattedSnippet = formatEvidenceSnippet(item.snippet)
+          const formattedNote = cleanReportSummary(item.note)
           return (
             <div key={`${item.chunk_uid}-${index}`} className="rounded-lg border border-line/60 bg-ink/30 px-2.5 py-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -637,7 +645,7 @@ export function EvidencePanel({ citationsJson }: { citationsJson: string | null 
               {formattedSnippet !== '' && (
                 <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-400">{formattedSnippet}</p>
               )}
-              {item.note !== '' && <div className="mt-1 text-[11px] text-slate-400">说明：{item.note}</div>}
+              {formattedNote !== '' && <div className="mt-1 text-[11px] text-slate-400">说明：{formattedNote}</div>}
               {item.url !== null && (
                 <a
                   className="mt-1 block break-all text-[11px] text-brand hover:underline"

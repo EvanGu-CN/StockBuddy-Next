@@ -36,27 +36,69 @@ class AgentRole:
     tools: tuple[str, ...]
 
 
+PREFETCH_TOOLS: tuple[str, ...] = (
+    "financial_snapshot",
+    "financial_details",
+    "segment_breakdown",
+    "quote_snapshot",
+    "announcements",
+)
+
 ROLES: tuple[AgentRole, ...] = (
     AgentRole(
         key="financial",
         title="财务 Agent",
-        focus="分析多期已披露财务表现与盈利质量：2年营收/归母净利润/扣非净利走势、单季同比与环比拐点、毛利率/净利率、ROE/EPS/每股净资产变化、每股经营现金流与现金含量（经营现金流/净利）、资产负债率、实际税率、行业核心指标（如寿险NBV/NBV率/净投资收益率）以及历年现金分红方案与分红率。",
-        query_hint="营业收入 净利润 扣非 ROE 经营现金流 分红",
-        tools=("financial_snapshot", "dividend_history", "announcements", "rag_search"),
+        focus=(
+            "分析多期已披露财务表现与盈利质量：2年营收/归母净利润/扣非净利走势、单季同比与环比拐点、"
+            "毛利率/净利率、ROE/EPS/每股净资产变化、主营构成（分产品/分地区收入与毛利率拆分，"
+            "明确区分中报/年报披露口径与季报不强制披露分部毛利率的制度差异）、营运资金（应收/存货/合同负债/应付）"
+            "对经营现金流与现金含量的影响、自由现金流与资本开支、有息负债与现金短债比、资产/信用减值与研发费用、"
+            "行业核心指标（如寿险NBV/NBV率/净投资收益率）以及历年现金分红方案与分红率；"
+            "若内部文档为空且仍需核查附注级归因（如减值构成或业绩说明会口径），可做 1~2 次精准 web_search。"
+        ),
+        query_hint="营业收入 毛利率 减值 营运资金 业绩说明",
+        tools=(
+            "financial_snapshot",
+            "financial_details",
+            "segment_breakdown",
+            "dividend_history",
+            "announcements",
+            "rag_search",
+            "web_search",
+        ),
     ),
     AgentRole(
         key="risk",
         title="风险 Agent",
-        focus="识别真实经营、行业周期、治理与合规风险：第1轮先并发读取官方公告列表与 rag_search；若内部库为空，第2轮充分利用工具预算做2次不同主题的简短精准 web_search（① 经营/资产质量/偿付能力/分业务下行线索；② 监管处罚/问询/诉讼合规核查），必要时用 fetch_url 核对白名单原文。",
-        query_hint="业绩 风险 监管 问询",
-        tools=("announcements", "rag_search", "web_search", "fetch_url"),
+        focus=(
+            "识别真实经营、资产质量、行业周期、治理与合规风险：直接利用已预取的三表明细"
+            "（有息负债、现金短债比、应收账款、存货、资产/信用减值、经营与自由现金流）与官方公告列表；"
+            "第1轮调用一次 rag_search，若内部文档为空，把工具预算集中在 2 次不同主题的精准 web_search"
+            "（① 资产减值构成/分业务下行/客户与行业周期风险；② 监管处罚/问询/诉讼合规核查），"
+            "必要时用 fetch_url 核对白名单原文。"
+        ),
+        query_hint="减值 问询 处罚 诉讼 风险",
+        tools=("announcements", "financial_details", "rag_search", "web_search", "fetch_url"),
     ),
     AgentRole(
         key="valuation",
         title="估值 Agent",
-        focus="建立定量估值锚点：第1轮并发读取 quote_snapshot（现价/PE/PB/股息率/总市值）、valuation_history（近5年PE与PB双分位/中位数）、dividend_history（历年现金分红与年度分红率）与 financial_snapshot（ROE/EPS/BVPS），评估 PB-ROE 与股息安全边际；第2轮用 web_search 检索同业可比公司 PE/PB/股息率完成横向估值锚定。严禁混淆 A/H 实体，严禁输出买卖价或目标价。",
+        focus=(
+            "建立定量估值锚点：结合已预取的 quote_snapshot（现价/PE/PB/股息率/总市值）与三表明细"
+            "（自由现金流、有息负债），并发读取 valuation_history（近5年PE与PB双分位/中位数）与"
+            "dividend_history（历年现金分红与年度分红率），评估 PB-ROE、自由现金流与股息安全边际；"
+            "再用 web_search 检索同业可比公司 PE/PB/股息率完成横向估值锚定。严禁混淆 A/H 实体，严禁输出买卖价或目标价。"
+        ),
         query_hint="同业 可比 PE PB 股息率 估值",
-        tools=("quote_snapshot", "valuation_history", "dividend_history", "financial_snapshot", "rag_search", "web_search"),
+        tools=(
+            "quote_snapshot",
+            "valuation_history",
+            "dividend_history",
+            "financial_snapshot",
+            "financial_details",
+            "rag_search",
+            "web_search",
+        ),
     ),
 )
 
@@ -107,6 +149,7 @@ class MultiAgentResearchRunner:
                  token_budget_per_worker: int = 24000,
                  tool_timeout_seconds: float = TOOL_TIMEOUT_SECONDS,
                  overall_timeout_seconds: float = 180.0,
+                 filing_sync: Any = None,
                  clock: Callable[[], int] | None = None) -> None:
         self._llm = llm
         self._toolbox = toolbox
@@ -119,6 +162,7 @@ class MultiAgentResearchRunner:
         self._token_budget_per_worker = 0 if raw_budget <= 0 else max(800, raw_budget)
         self._tool_timeout = max(2.0, float(tool_timeout_seconds))
         self._overall_timeout = max(5.0, float(overall_timeout_seconds))
+        self._filing_sync = filing_sync
         self._clock = clock or (lambda: int(time.time() * 1000))
 
     async def run(self, task: dict[str, Any],
@@ -134,8 +178,14 @@ class MultiAgentResearchRunner:
         async def cancelled() -> bool:
             return bool(await cancel_check()) if cancel_check else False
 
+        baseline_items, prefetch_cache, prefetch_trace = await self._prefetch_baseline(task, ledger)
+
         results = await asyncio.gather(*[
-            self._run_worker(role, task, question, ledger, deadline, cancelled)
+            self._run_worker(
+                role, task, question, ledger, deadline, cancelled,
+                baseline_items=baseline_items,
+                prefetch_cache=prefetch_cache,
+            )
             for role in ROLES
         ], return_exceptions=True)
 
@@ -196,8 +246,17 @@ class MultiAgentResearchRunner:
             error_code = "MULTI_AGENT_PARTIAL"
             error_message = f"{len(ROLES) - len(supported)} 个 Worker 未产出可引用结论"
 
+        moderator_gaps = moderator.pop("remainingGaps", None)
+        if not moderator["trace"].get("fallback") and isinstance(moderator_gaps, list):
+            remaining_gaps = _sanitize_team_gaps(moderator_gaps, max_items=3)
+            remaining_gaps_source = "moderator"
+        else:
+            remaining_gaps = _remaining_team_gaps(findings, ledger)
+            remaining_gaps_source = "fallback"
+
         trace = {
             "mode": "MULTI_AGENT",
+            "prefetch": prefetch_trace,
             "roles": findings + [moderator["trace"]],
             "ledger": {
                 "total": len(ledger.items),
@@ -210,7 +269,8 @@ class MultiAgentResearchRunner:
                 "droppedRoles": dropped,
                 "invalidCitations": moderator.get("invalidCitations", 0),
                 "uncitedFindings": len(dropped),
-                "remainingGaps": _remaining_team_gaps(findings, ledger),
+                "remainingGaps": remaining_gaps,
+                "remainingGapsSource": remaining_gaps_source,
             },
             "budget": {
                 "maxWorkers": len(ROLES),
@@ -241,10 +301,86 @@ class MultiAgentResearchRunner:
             "totalTokens": total_tokens,
         }
 
+    async def _prefetch_baseline(
+        self, task: dict[str, Any], ledger: EvidenceLedger
+    ) -> tuple[list[EvidenceItem], dict[str, tuple[list[EvidenceItem], dict[str, Any]]], dict[str, Any]]:
+        """Phase 0 deterministic prefetch: pull shared structured evidence and warm up official RAG."""
+        started = time.perf_counter()
+        available = {
+            str((spec.get("function") or {}).get("name") or "")
+            for spec in self._toolbox.specs()
+        }
+        to_prefetch = [name for name in PREFETCH_TOOLS if name in available]
+        market = str(task.get("market") or "").strip()
+        secid = str(task.get("secid") or "").strip()
+        stock_name = str(task.get("stockName") or "").strip()
+        should_sync = self._filing_sync is not None and bool(market and secid)
+
+        if not to_prefetch and not should_sync:
+            return [], {}, {"tools": [], "items": 0, "ragSynced": 0, "elapsedMs": 0}
+
+        async def _call_one(tool_name: str) -> tuple[str, list[EvidenceItem], dict[str, Any]]:
+            try:
+                items, detail = await asyncio.wait_for(
+                    self._toolbox.dispatch(tool_name, task, {}), timeout=self._tool_timeout
+                )
+                return tool_name, list(items or []), dict(detail or {})
+            except Exception as exc:  # noqa: BLE001 - single prefetch fault must not abort team
+                return tool_name, [], {"error": type(exc).__name__}
+
+        async def _warm_rag() -> dict[str, Any]:
+            if not should_sync:
+                return {}
+            try:
+                result = await self._filing_sync.ensure_synced(
+                    market=market,
+                    secid=secid,
+                    stock_name=stock_name or secid,
+                    max_docs=2,
+                    max_pages=30,
+                    timeout_seconds=15.0,
+                )
+                return result if isinstance(result, dict) else {}
+            except Exception:  # noqa: BLE001 - RAG warm-up must never abort research
+                return {"ingestedCount": 0, "error": "sync_error"}
+
+        outcomes, sync_res = await asyncio.gather(
+            asyncio.gather(*[_call_one(name) for name in to_prefetch]),
+            _warm_rag(),
+        )
+        baseline_items: list[EvidenceItem] = []
+        cache: dict[str, tuple[list[EvidenceItem], dict[str, Any]]] = {}
+        succeeded_tools: list[str] = []
+        seen_uids: set[str] = set()
+        for tool_name, items, detail in outcomes:
+            if not items or detail.get("error"):
+                continue
+            cache[tool_name] = (items, detail)
+            succeeded_tools.append(tool_name)
+            ledger.add(items)
+            for item in items:
+                uid = str(getattr(item, "chunk_uid", "") or "")
+                if uid and uid not in seen_uids:
+                    seen_uids.add(uid)
+                    baseline_items.append(item)
+        prefetch_trace: dict[str, Any] = {
+            "tools": succeeded_tools,
+            "items": len(baseline_items),
+            "ragSynced": int(sync_res.get("ingestedCount") or 0),
+            "elapsedMs": int((time.perf_counter() - started) * 1000),
+        }
+        if sync_res.get("alreadySynced"):
+            prefetch_trace["ragAlreadyReady"] = True
+        return baseline_items, cache, prefetch_trace
+
     async def _run_worker(self, role: AgentRole, task: dict[str, Any], question: str,
                           ledger: EvidenceLedger, deadline: int,
-                          cancel_check: Callable[[], Awaitable[bool]]) -> dict[str, Any]:
+                          cancel_check: Callable[[], Awaitable[bool]],
+                          baseline_items: list[EvidenceItem] | None = None,
+                          prefetch_cache: dict[str, tuple[list[EvidenceItem], dict[str, Any]]] | None = None) -> dict[str, Any]:
         started = time.perf_counter()
+        baseline = list(baseline_items or [])
+        cache = prefetch_cache or {}
         trace: dict[str, Any] = {
             "role": role.key, "title": role.title, "status": "OK", "summary": "",
             "citations": [], "gaps": [], "rounds": 0, "toolCalls": 0,
@@ -255,7 +391,7 @@ class MultiAgentResearchRunner:
                  if str((spec.get("function") or {}).get("name") or "") in role.tools]
         messages = [
             {"role": "system", "content": self._worker_system(role)},
-            {"role": "user", "content": self._worker_user(role, task, question)},
+            {"role": "user", "content": self._worker_user(role, task, question, baseline)},
         ]
         collected: list[Any] = []
         last_content = ""
@@ -342,8 +478,12 @@ class MultiAgentResearchRunner:
                     continue
                 tool_started = time.perf_counter()
                 try:
-                    items, detail = await asyncio.wait_for(
-                        self._toolbox.dispatch(name, task, arguments), timeout=self._tool_timeout)
+                    if name in cache:
+                        items, detail = cache[name]
+                        step["cached"] = True
+                    else:
+                        items, detail = await asyncio.wait_for(
+                            self._toolbox.dispatch(name, task, arguments), timeout=self._tool_timeout)
                     step["elapsedMs"] = int((time.perf_counter() - tool_started) * 1000)
                     step["items"] = len(items)
                     if detail.get("error"):
@@ -370,7 +510,10 @@ class MultiAgentResearchRunner:
             if trace["toolCalls"] >= self._max_tool_calls:
                 break
 
-        allowed_uids = {item.chunk_uid for item in collected}
+        allowed_uids = (
+            {item.chunk_uid for item in collected}
+            | {item.chunk_uid for item in baseline}
+        )
         summary, citations, gaps = self._parse_finding(last_content, allowed_uids)
         if (not citations or not summary) and allowed_uids and self._clock() < deadline:
             # 工具预算可能在一次响应里被同时用尽，必须再给模型一次「不带工具」的收口机会，
@@ -426,13 +569,13 @@ class MultiAgentResearchRunner:
             trace["elapsedMs"] = int((time.perf_counter() - started) * 1000)
             return {"report": self._deterministic_report(task, question, findings, conflicts),
                     "trace": trace, "invalidCitations": 0, "promptTokens": 0,
-                    "completionTokens": 0, "model": ""}
+                    "completionTokens": 0, "model": "", "remainingGaps": None}
 
         if await cancel_check():
             trace.update(status="CANCELLED")
             return {"report": self._deterministic_report(task, question, findings, conflicts),
                     "trace": trace, "invalidCitations": 0, "promptTokens": 0,
-                    "completionTokens": 0, "model": ""}
+                    "completionTokens": 0, "model": "", "remainingGaps": None}
 
         ledger_uids = set(ledger.items)
         messages = [
@@ -440,6 +583,7 @@ class MultiAgentResearchRunner:
             {"role": "user", "content": self._moderator_user(question, supported, conflicts, ledger)},
         ]
         text = ""
+        moderator_gaps: list[str] | None = None
         try:
             response = await self._llm.chat(
                 messages, temperature=0.15, thinking=False, disable_thinking=True,
@@ -448,7 +592,9 @@ class MultiAgentResearchRunner:
             trace["promptTokens"] = int(getattr(response, "prompt_tokens", 0) or 0)
             trace["completionTokens"] = int(getattr(response, "completion_tokens", 0) or 0)
             trace["model"] = str(getattr(response, "model", "") or "")
-            text = _trim_dangling_citation(str(getattr(response, "content", "") or "").strip())
+            raw_text = str(getattr(response, "content", "") or "").strip()
+            raw_text, moderator_gaps = _extract_moderator_gaps(raw_text)
+            text = _trim_dangling_citation(raw_text)
         except Exception as exc:  # noqa: BLE001 - moderator failure falls back to deterministic
             trace.update(status="DEGRADED", gaps=[f"仲裁 LLM 失败：{type(exc).__name__}"])
 
@@ -464,6 +610,7 @@ class MultiAgentResearchRunner:
                 trace.update(status="DEGRADED", gaps=[reason])
             text = self._deterministic_report(task, question, findings, conflicts)
             trace["fallback"] = True
+            moderator_gaps = None
         elif invalid > 0 and trace["status"] == "OK":
             trace.update(gaps=[f"已自动剔除 {invalid} 个无效引用标签"])
 
@@ -472,7 +619,8 @@ class MultiAgentResearchRunner:
         trace["elapsedMs"] = int((time.perf_counter() - started) * 1000)
         return {"report": text, "trace": trace, "invalidCitations": invalid,
                 "promptTokens": trace["promptTokens"],
-                "completionTokens": trace["completionTokens"], "model": trace["model"]}
+                "completionTokens": trace["completionTokens"], "model": trace["model"],
+                "remainingGaps": moderator_gaps}
 
     # ------------------------------------------------------------------
     # prompt / parsing / report helpers
@@ -495,15 +643,28 @@ class MultiAgentResearchRunner:
             "不要 Markdown 代码块，不要额外解释。"
         )
 
-    def _worker_user(self, role: AgentRole, task: dict[str, Any], question: str) -> str:
-        return (
-            f"标的：{task.get('stockName')}（{task.get('market')} {task.get('secid')}）\n"
-            f"研究问题：{question}\n"
-            f"你的关注点：{role.focus}\n"
-            f"建议简短检索词：{role.query_hint}（web_search 建议“股票名+代码+2个关键词”）\n"
-            f"预算：最多 {self._max_rounds} 轮、{self._max_tool_calls} 次工具调用。\n"
-            "请先并发/优先调用高信噪比结构化工具取证，然后只输出约定的 JSON。"
-        )
+    def _worker_user(
+        self,
+        role: AgentRole,
+        task: dict[str, Any],
+        question: str,
+        baseline_items: list[EvidenceItem] | None = None,
+    ) -> str:
+        parts = [
+            f"标的：{task.get('stockName')}（{task.get('market')} {task.get('secid')}）",
+            f"研究问题：{question}",
+            f"你的关注点：{role.focus}",
+            f"建议简短检索词：{role.query_hint}（web_search 建议“股票名+代码+2个关键词”）",
+            f"预算：最多 {self._max_rounds} 轮、{self._max_tool_calls} 次工具调用。",
+        ]
+        baseline_text = _format_baseline_evidence(baseline_items or [])
+        if baseline_text:
+            parts.append(
+                "已预取的团队公共基线证据（可直接用 [chunk_uid] 引用，无需重复调用已预取工具，请把预算留给本角色专属查询）：\n"
+                + baseline_text
+            )
+        parts.append("请先调用本角色专属高信噪比工具补齐证据，然后只输出约定的 JSON。")
+        return "\n".join(parts)
 
     @staticmethod
     def _moderator_system() -> str:
@@ -522,7 +683,14 @@ class MultiAgentResearchRunner:
             "   ## 估值定位与安全边际\n"
             "   ## 风险因子与反向证据\n"
             "   ## 关键待跟踪指标与证据边界\n"
-            "5. 严禁给出具体买入价、卖出价或目标价。"
+            "5. 严禁给出具体买入价、卖出价或目标价。\n"
+            "6. 在写完第 5 个二级标题后，必须在全文最末尾另起一行输出全局剩余缺口标签："
+            '<team_gaps>["最多3条团队全部证据汇总后仍未核实的核心业务研究缺口"]</team_gaps>；'
+            "若各维度已充分闭环则输出 <team_gaps>[]</team_gaps>。"
+            "已被任一角色或公共基线（含三表明细、主营构成）补齐的指标严禁再写入；"
+            "禁止在 <team_gaps> 中出现 rag_search、chunk_uid、financial_snapshot、financial_details、"
+            "segment_breakdown、web_search、fetch_url 或“内部知识库返回0条”等工程术语；"
+            "若某项属季报制度性不强制披露（如三季报分部毛利率）且已有中报/年报构成，不得作为采集缺口报错。"
         )
 
     @staticmethod
@@ -540,7 +708,8 @@ class MultiAgentResearchRunner:
                     if item is None:
                         continue
                     seen_uids.add(uid)
-                    max_excerpt = (4800 if item.source_type == "FUNDAMENTALS"
+                    max_excerpt = (4800 if item.source_type in ("FUNDAMENTALS", "FINANCIAL_DETAILS")
+                                   else 3200 if item.source_type == "SEGMENT_BREAKDOWN"
                                    else 1800 if item.source_type == "DIVIDEND"
                                    else 1600 if item.source_type in ("QUOTE", "VALUATION_HISTORY")
                                    else 1000)
@@ -617,8 +786,10 @@ class MultiAgentResearchRunner:
         max_items = 10 if any(getattr(item, "source_type", "") == "ANNOUNCEMENT" for item in items) else 6
 
         def _limit_for(source_type: str) -> int:
-            if source_type == "FUNDAMENTALS":
+            if source_type in ("FUNDAMENTALS", "FINANCIAL_DETAILS"):
                 return 4800
+            if source_type == "SEGMENT_BREAKDOWN":
+                return 3200
             if source_type == "DIVIDEND":
                 return 1800
             if source_type in ("QUOTE", "VALUATION_HISTORY"):
@@ -697,6 +868,8 @@ class MultiAgentResearchRunner:
         lines.append(f"- 本次共引用 {len(uids)} 条证据块（阅读页「来源」段可逐条点开）：")
         source_labels = {
             "FUNDAMENTALS": "财报数据",
+            "FINANCIAL_DETAILS": "三表明细",
+            "SEGMENT_BREAKDOWN": "主营构成",
             "EXTERNAL_WEB": "联网资料",
             "RAG": "内部资料",
             "QUOTE": "实时行情",
@@ -723,18 +896,109 @@ class MultiAgentResearchRunner:
         return max(self._clock() + 1000, min(overall, remaining))
 
 
+def _format_baseline_evidence(items: list[EvidenceItem]) -> str:
+    """Compact bounded summary of Phase 0 prefetched evidence injected into worker user prompts."""
+    if not items:
+        return ""
+    lines: list[str] = []
+    ann_count = 0
+    for item in items:
+        source_type = str(item.source_type or "").upper()
+        if source_type == "ANNOUNCEMENT":
+            if ann_count >= 8:
+                continue
+            ann_count += 1
+            limit = 160
+        elif source_type in ("FUNDAMENTALS", "FINANCIAL_DETAILS"):
+            limit = 4800
+        elif source_type == "SEGMENT_BREAKDOWN":
+            limit = 3200
+        elif source_type == "QUOTE":
+            limit = 1600
+        else:
+            limit = 1000
+        excerpt = " ".join(str(item.content or "").split())[:limit]
+        lines.append(f"- [{item.chunk_uid}]（{source_type}，{item.as_of or '日期未标注'}）{excerpt}")
+    return "\n".join(lines)
+
+
+_TEAM_GAPS_BLOCK_RE = re.compile(r"<team_gaps>\s*(.*?)\s*</team_gaps>", re.IGNORECASE | re.DOTALL)
+_TEAM_GAPS_OPEN_RE = re.compile(r"<team_gaps>.*$", re.IGNORECASE | re.DOTALL)
+_INTERNAL_UID_TAG_RE = re.compile(
+    r"\[(?:(?:fund|findet|seg|web|quote|valhist|ann|div|rag|fetched|fx|doc|task):[^\]\s]+|chunk_uid[:=][^\]\s]+)\]",
+    re.IGNORECASE,
+)
+_INTERNAL_GAP_PHRASES_RE = re.compile(
+    r"(?:内部知识库|内部文档库|内部文档|本地知识库)"
+    r"[^；。]{0,40}?(?:返回\s*0\s*条|0\s*条|返回\s*0|为空|无可用)"
+    r"(?:[，,、\s]*未能取得[^；。，,]{0,30}?切片)?"
+    r"[，,；;：:\s]*",
+    re.IGNORECASE,
+)
+_INTERNAL_TOOL_NAMES_RE = re.compile(
+    r"[（(]?\b(?:rag_search|financial_snapshot|financial_details|segment_breakdown|"
+    r"quote_snapshot|valuation_history|dividend_history|web_search|fetch_url|chunk_uid)\b[）)]?",
+    re.IGNORECASE,
+)
+
+
+def _extract_moderator_gaps(text: str) -> tuple[str, list[str] | None]:
+    """Strip ``<team_gaps>...</team_gaps>`` from moderator output and parse its JSON array."""
+    raw = str(text or "")
+    match = _TEAM_GAPS_BLOCK_RE.search(raw)
+    if match is None:
+        if _TEAM_GAPS_OPEN_RE.search(raw):
+            return _TEAM_GAPS_OPEN_RE.sub("", raw).rstrip(), None
+        return raw, None
+    cleaned = (_TEAM_GAPS_BLOCK_RE.sub("", raw)).rstrip()
+    body = match.group(1).strip()
+    if body.startswith("```"):
+        body = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", body).strip()
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError:
+        return cleaned, None
+    if not isinstance(parsed, list):
+        return cleaned, None
+    return cleaned, [str(entry) for entry in parsed if str(entry or "").strip()]
+
+
+def _sanitize_team_gaps(gaps: list[str], *, max_items: int = 3) -> list[str]:
+    """Remove internal tool names, UID tags and boilerplate empty-RAG complaints."""
+    cleaned_list: list[str] = []
+    seen: set[str] = set()
+    for raw in gaps or []:
+        text = " ".join(str(raw or "").split())
+        if not text:
+            continue
+        text = _INTERNAL_UID_TAG_RE.sub("", text)
+        text = _INTERNAL_GAP_PHRASES_RE.sub("", text)
+        text = _INTERNAL_TOOL_NAMES_RE.sub("", text)
+        text = re.sub(r"^[，,；;：:、\s]+|[，,；;：:、\s]+$", "", text)
+        text = re.sub(r"[ \t]{2,}", " ", text).strip()
+        if len(text) < 6 or text in seen:
+            continue
+        seen.add(text)
+        cleaned_list.append(text)
+        if len(cleaned_list) >= max_items:
+            break
+    return cleaned_list
+
+
 def _remaining_team_gaps(findings: list[dict[str, Any]], ledger: EvidenceLedger) -> list[str]:
     """Deduplicate worker gaps and drop items already satisfied by another role's evidence."""
     sources = ledger.source_counts()
     has_valhist = sources.get("VALUATION_HISTORY", 0) > 0
     has_dividend = sources.get("DIVIDEND", 0) > 0
     has_fundamentals = sources.get("FUNDAMENTALS", 0) > 0
+    has_financial_details = sources.get("FINANCIAL_DETAILS", 0) > 0
+    has_segment_breakdown = sources.get("SEGMENT_BREAKDOWN", 0) > 0
     has_quote_yield = any(
         item.source_type == "QUOTE" and "股息率=" in str(item.content or "")
         for item in ledger.items.values()
     )
 
-    remaining: list[str] = []
+    candidates: list[str] = []
     seen: set[str] = set()
     for finding in findings:
         role = str(finding.get("role") or "")
@@ -764,11 +1028,19 @@ def _remaining_team_gaps(findings: list[dict[str, Any]], ledger: EvidenceLedger)
                     k in text for k in ("偿付能力", "不良率", "拨备", "房地产", "减值", "监管", "处罚", "问询", "诉讼")
                 ):
                     continue
+            if has_financial_details and not any(
+                k in text for k in ("附注", "构成明细", "跌价", "账龄", "减值构成", "转嫁")
+            ):
+                if any(k in text for k in ("应收账款", "存货", "合同负债", "有息负债", "自由现金流", "资本开支", "营运资金")):
+                    continue
+            if has_segment_breakdown and not any(
+                k in text for k in ("三季报", "一季报", "单季")
+            ):
+                if any(k in text for k in ("分产品", "分地区", "主营构成")):
+                    continue
             seen.add(text)
-            remaining.append(text)
-            if len(remaining) >= 4:
-                return remaining
-    return remaining
+            candidates.append(text)
+    return _sanitize_team_gaps(candidates, max_items=4)
 
 
 def _friendly_citation_title(item: Any) -> str | None:
@@ -779,6 +1051,10 @@ def _friendly_citation_title(item: Any) -> str | None:
     source_type = str(getattr(item, "source_type", "") or "").upper()
     if source_type == "FUNDAMENTALS":
         return f"财报快照（{as_of}）"
+    if source_type == "FINANCIAL_DETAILS":
+        return f"三表明细（{as_of}）"
+    if source_type == "SEGMENT_BREAKDOWN":
+        return f"主营构成（{as_of}）"
     if source_type == "QUOTE":
         return "实时行情快照"
     return f"资料库文档（{as_of}）"

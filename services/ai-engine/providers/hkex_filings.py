@@ -14,7 +14,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-HKEX_SEARCH_URL = "https://www1.hkexnews.hk/search/titleSearchServlet.do"
+HKEX_BASE_URL = "https://www1.hkexnews.hk"
+HKEX_SEARCH_URL = f"{HKEX_BASE_URL}/search/titleSearchServlet.do"
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 StockBuddy-Next",
     "Referer": "https://www1.hkexnews.hk/",
@@ -85,11 +86,14 @@ class HkexFilings:
         for item in items:
             if not isinstance(item, dict):
                 continue
+            file_link = str(item.get("fileLink") or item.get("FILE_LINK") or "").strip()
+            if file_link.startswith("/"):
+                file_link = f"{HKEX_BASE_URL}{file_link}"
             results.append({
                 "market": "HK_STOCK",
                 "secid": secid,
                 "title": item.get("title") or item.get("TITLE") or "",
-                "url": item.get("fileLink") or item.get("FILE_LINK") or "",
+                "url": file_link,
                 "published_at": item.get("dateTime") or item.get("DATE_TIME"),
                 "source_type": "ANNUAL_REPORT",
             })

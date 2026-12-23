@@ -1,7 +1,12 @@
 import json
 
 from core.llm_client import LLMResponse
-from valuation.runner import TwoStageValuationRunner, parse_stage2_json
+from valuation.runner import (
+    TwoStageValuationRunner,
+    enriched_citations,
+    normalize_stage1_citations,
+    parse_stage2_json,
+)
 
 TASK = {
     "subTaskId": "st-1",
@@ -524,3 +529,73 @@ async def test_task_worker_passes_cancel_check_to_runner():
     await worker.handle_message(msg)
     assert seen["cancel_check"] is cancel_fn
     assert seen["committed"] is True
+
+
+def test_normalize_stage1_citations_and_enriched_citations_unwrap_chunk_uid():
+    evidence = [
+        {
+            "chunk_uid": "fund:158691908efe373f7138",
+            "source_type": "FUNDAMENTALS",
+            "trust_level": "FILED",
+            "title": "财报快照",
+            "content": "2025 归母净利 722.01 亿元",
+            "as_of": "2026-12-22",
+        },
+        {
+            "chunk_uid": "quote:0ea0b515d53811852fa6",
+            "source_type": "QUOTE",
+            "trust_level": "FILED",
+            "title": "行情快照",
+            "content": "现价 207.76 元",
+            "as_of": "2026-12-22",
+        },
+    ]
+    raw = (
+        "归母净利 722.01 亿元 [chunk_uid:158691908efe373f7138]，"
+        "现价 207.76 元 [chunk_uid:quote:0ea0b515d53811852fa6]，"
+        "伪造引用 [chunk_uid:deadbeef1234567890ab]。"
+    )
+    normalized = normalize_stage1_citations(raw, evidence)
+    assert "chunk_uid:" not in normalized
+    assert "[fund:158691908efe373f7138]" in normalized
+    assert "[quote:0ea0b515d53811852fa6]" in normalized
+    assert "deadbeef1234567890ab" not in normalized
+
+    citations = enriched_citations(
+        [{"chunk_uid": "chunk_uid:158691908efe373f7138", "note": "年报归母"}],
+        evidence,
+        {"total": 2},
+    )
+    items = citations["items"]
+    assert len(items) == 2
+    assert items[0]["chunk_uid"] == "fund:158691908efe373f7138"
+    assert items[0]["cited"] is True
+    assert items[0]["note"] == "年报归母"
+
+
+async def test_runner_normalizes_wrapped_chunk_uid_in_full_report_and_citations():
+    evidence_item = {
+        "chunk_uid": "fund:158691908efe373f7138",
+        "source_type": "FUNDAMENTALS",
+        "trust_level": "FILED",
+        "title": "财报快照",
+        "content": "2025 年归母净利 722.01 亿元",
+        "as_of": "2026-12-22",
+    }
+    stage1_text = "盈利中枢抬升 [chunk_uid:158691908efe373f7138]。"
+    stage2_json = json.dumps({
+        **VALID_VALUATION,
+        "citations": [{"chunk_uid": "chunk_uid:158691908efe373f7138", "note": "年报口径"}],
+    }, ensure_ascii=False)
+    llm = FakeLLM([response(stage1_text), response(stage2_json)])
+    runner = TwoStageValuationRunner(llm)
+
+    event = await runner.run({**TASK, "evidence": [evidence_item]})
+
+    assert event["status"] == "SUCCEEDED"
+    assert "chunk_uid:" not in event["fullReportMd"]
+    assert "[fund:158691908efe373f7138]" in event["fullReportMd"]
+    items = event["citations"]["items"]
+    assert len(items) == 1
+    assert items[0]["chunk_uid"] == "fund:158691908efe373f7138"
+    assert items[0]["cited"] is True

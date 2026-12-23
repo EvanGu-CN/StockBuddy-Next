@@ -16,6 +16,10 @@ from pydantic import BaseModel, Field
 from core import security_crypto
 from core.config import settings
 from core.internal_auth import require_internal_auth
+from providers.company_financial_details import (
+    EastmoneySegmentProvider,
+    EastmoneyStatementDetailsProvider,
+)
 from providers.company_fundamentals import EastmoneyFundamentalProvider
 from providers.company_valuation import EastmoneyValuationHistoryProvider, SinaFxProvider
 from providers.eastmoney import EastmoneyKlineProvider, EastmoneyQuoteProvider, EastmoneyResolveProvider
@@ -29,6 +33,7 @@ from providers.tencent_quotes import TencentQuoteProvider
 from providers.watchlist_news import WatchlistNewsProvider
 from rag.embedder import build_embedder
 from rag.hybrid_retriever import HybridRetriever
+from rag.filing_sync import FilingSyncService
 from rag.ingestor import Ingestor, MySqlMetadataStore, make_mysql_connection_factory
 from rag.qdrant_schema import ensure_collection, resolve_collection
 from core.trace import bind_trace, install_trace_filter
@@ -129,6 +134,14 @@ class RagIngestRequest(BaseModel):
     content_base64: str
 
 
+class RagSyncFilingsRequest(BaseModel):
+    market: str
+    secid: str
+    stock_name: str
+    max_docs: int = Field(default=3, ge=1, le=5)
+    max_pages: int = Field(default=40, ge=5, le=80)
+
+
 class RagSearchRequest(BaseModel):
     query: str
     market: str
@@ -201,6 +214,8 @@ async def lifespan(app: FastAPI):
     )
     app.state.stock_resolver = EastmoneyResolveProvider()
     app.state.fundamental_provider = EastmoneyFundamentalProvider()
+    app.state.financial_details_provider = EastmoneyStatementDetailsProvider()
+    app.state.segment_provider = EastmoneySegmentProvider()
     app.state.valuation_history_provider = EastmoneyValuationHistoryProvider()
     app.state.fx_provider = SinaFxProvider()
     app.state.index_provider = MarketIndexAggregator(primary=TencentIndexProvider(), backup=EastmoneyIndexProvider())
@@ -240,6 +255,7 @@ async def lifespan(app: FastAPI):
         sparse_store=mysql_store,
     )
     app.state.rag_ingestor = Ingestor(app.state.rag_retriever, metadata_store=mysql_store)
+    app.state.filing_sync_service = FilingSyncService(app.state.rag_ingestor)
 
     # Interactive Ask-DYP channel: retrieval is (market, secid) scoped, the quote snapshot
     # is read-only context and the model may never output buy/sell tiers.
@@ -272,10 +288,13 @@ async def lifespan(app: FastAPI):
             from evidence.pipeline import EvidencePipeline
             from evidence.providers import (AnnouncementEvidenceProvider,
                                             DividendEvidenceProvider,
+                                            FinancialDetailsEvidenceProvider,
                                             FundamentalEvidenceProvider,
                                             FxEvidenceProvider,
                                             QuoteEvidenceProvider,
-                                            RagEvidenceProvider, TavilySearchProvider,
+                                            RagEvidenceProvider,
+                                            SegmentBreakdownEvidenceProvider,
+                                            TavilySearchProvider,
                                             ValuationHistoryEvidenceProvider)
             from evidence.tool_loop import EvidenceToolLoop
             from evidence.tools import EvidenceToolbox
@@ -294,6 +313,8 @@ async def lifespan(app: FastAPI):
             evidence_pipeline = EvidencePipeline([
                 RagEvidenceProvider(app.state.rag_retriever),
                 FundamentalEvidenceProvider(app.state.fundamental_provider, limit=8),
+                FinancialDetailsEvidenceProvider(app.state.financial_details_provider, limit=4),
+                SegmentBreakdownEvidenceProvider(app.state.segment_provider, max_periods=3),
                 QuoteEvidenceProvider(app.state.quote_aggregator),
                 ValuationHistoryEvidenceProvider(app.state.valuation_history_provider, years=5),
                 DividendEvidenceProvider(limit=8),
@@ -313,6 +334,8 @@ async def lifespan(app: FastAPI):
                 announcement_provider=AnnouncementEvidenceProvider(limit=10),
                 dividend_provider=DividendEvidenceProvider(limit=8),
                 fx_provider=app.state.fx_provider,
+                financial_details_provider=app.state.financial_details_provider,
+                segment_provider=app.state.segment_provider,
             )
             evidence_tool_loop = EvidenceToolLoop(
                 evidence_toolbox,
@@ -357,7 +380,8 @@ async def lifespan(app: FastAPI):
                                              multi_agent_max_rounds=settings.multi_agent_max_rounds,
                                              multi_agent_max_tool_calls=settings.multi_agent_max_tool_calls,
                                              multi_agent_tool_timeout_seconds=settings.multi_agent_tool_timeout_seconds,
-                                             multi_agent_timeout_seconds=settings.multi_agent_overall_timeout_seconds)
+                                             multi_agent_timeout_seconds=settings.multi_agent_overall_timeout_seconds,
+                                             filing_sync=app.state.filing_sync_service)
             holding_health_runner = HoldingHealthRunner(
                 llm_client, max_tokens=settings.llm_holding_health_max_tokens)
 
@@ -778,6 +802,20 @@ async def research_ask_stream(payload: AskStreamRequest, request: Request):
             yield f"event: error\ndata: {data}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.post("/rag/sync-filings")
+async def rag_sync_filings(payload: RagSyncFilingsRequest, request: Request) -> dict[str, object]:
+    try:
+        return await request.app.state.filing_sync_service.sync(
+            market=payload.market,
+            secid=payload.secid,
+            stock_name=payload.stock_name,
+            max_docs=payload.max_docs,
+            max_pages=payload.max_pages,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/rag/search")

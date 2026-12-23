@@ -58,6 +58,9 @@ class RagControllerTest {
     private MeterRegistry meterRegistry;
 
     @Autowired
+    private com.stockbuddy.core.domain.mapper.RagDocumentMapper ragDocumentMapper;
+
+    @Autowired
     private MultipartProperties multipartProperties;
 
     @Autowired
@@ -288,6 +291,89 @@ class RagControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
                 .andExpect(jsonPath("$.message").value("PDF 解析失败或无可提取内容"));
+    }
+
+    @Test
+    void syncFilingsForwardsToAiEngineAndValidatesAuthAndScope() throws Exception {
+        mockMvc.perform(post("/api/v2/rag/sync-filings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "market", "A_SHARE", "secid", "0.300750", "stockName", "宁德时代"))))
+                .andExpect(status().isUnauthorized());
+
+        String token = registerAndLogin();
+        mockMvc.perform(post("/api/v2/rag/sync-filings")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "market", "A_SHARE", "secid", "116.03750", "stockName", "错配"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+
+        Map<String, Object> syncPayload = new HashMap<>();
+        syncPayload.put("market", "A_SHARE");
+        syncPayload.put("secid", "0.300750");
+        syncPayload.put("stockName", "宁德时代");
+        syncPayload.put("totalAvailable", 2);
+        syncPayload.put("ingestedCount", 1);
+        syncPayload.put("skippedCount", 1);
+        syncPayload.put("failedCount", 0);
+        syncPayload.put("elapsedMs", 850);
+        syncPayload.put("synced", List.of(Map.of(
+                "docUid", "pub-123", "title", "2026年三季度报告",
+                "sourceType", "QUARTERLY_REPORT", "fiscalPeriod", "2026Q3",
+                "pageCount", 13, "chunkCount", 24)));
+        syncPayload.put("skipped", List.of());
+        syncPayload.put("failed", List.of());
+        when(aiEngineClient.ragSyncFilings(any())).thenReturn(syncPayload);
+
+        mockMvc.perform(post("/api/v2/rag/sync-filings")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "market", "A_SHARE", "secid", "0.300750", "stockName", "宁德时代", "maxDocs", 2))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ingestedCount").value(1))
+                .andExpect(jsonPath("$.data.skippedCount").value(1))
+                .andExpect(jsonPath("$.data.synced[0].docUid").value("pub-123"));
+    }
+
+    @Test
+    void sharedOfficialDocumentIsVisibleToAllUsersWhilePrivateDocsRemainIsolated() throws Exception {
+        String userA = registerAndLogin();
+        String userB = registerAndLogin();
+
+        String sharedUid = "pub-shared-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        com.stockbuddy.core.domain.entity.RagDocument sharedDoc = new com.stockbuddy.core.domain.entity.RagDocument();
+        sharedDoc.setDocUid(sharedUid);
+        sharedDoc.setUserId(null);
+        sharedDoc.setMarket("A_SHARE");
+        sharedDoc.setSecid("0.300750");
+        sharedDoc.setStockName("宁德时代");
+        sharedDoc.setFiscalPeriod("2026Q3");
+        sharedDoc.setSourceType("QUARTERLY_REPORT");
+        sharedDoc.setTitle("2026年三季度报告");
+        sharedDoc.setStatus("PARSED");
+        sharedDoc.setPageCount(13);
+        ragDocumentMapper.insert(sharedDoc);
+        try {
+            mockMvc.perform(get("/api/v2/rag/documents/{docUid}", sharedUid)
+                            .header("Authorization", "Bearer " + userA))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.shared").value(true));
+
+            mockMvc.perform(get("/api/v2/rag/documents/{docUid}", sharedUid)
+                            .header("Authorization", "Bearer " + userB))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.shared").value(true));
+
+            mockMvc.perform(get("/api/v2/rag/documents")
+                            .header("Authorization", "Bearer " + userB))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[?(@.docUid == '" + sharedUid + "')].shared").value(true));
+        } finally {
+            ragDocumentMapper.deleteById(sharedDoc.getId());
+        }
     }
 
     private MockMultipartFile pdfFile(String content) {

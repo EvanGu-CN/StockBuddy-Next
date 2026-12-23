@@ -4,9 +4,11 @@ import {
   CITATION_UID_LIKE_RE,
   sourceTypeLabel,
   translateSourceEnums,
+  unwrapCitationToken,
 } from '../lib/reportReading'
 
 export interface CitationMetaHint {
+  chunkUid?: string
   title?: string | null
   sourceType?: string | null
   asOf?: string | null
@@ -23,26 +25,41 @@ export interface MarkdownViewProps {
 }
 
 const CITATION_OR_INLINE_RE =
-  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[\/?UNTRUSTED_WEB_DATA\]|\[(?:行情快照|财报快照|汇率快照)\]|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g
+  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+?\)|\[\/?UNTRUSTED_WEB_DATA\]|\[(?:行情快照|财报快照|汇率快照)\]|\[(?:chunk_uid|chunkUid|uid)\s*[:=]\s*[A-Za-z0-9_.:-]+\]|\[[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/gi
 
-const TRAILING_PARTIAL_CITATION_RE = /\[(?:[0-9a-fA-F]{6,}|(?:fund|quote|rag|web|fx):)[^\]]*$/
+const TRAILING_PARTIAL_CITATION_RE =
+  /\[(?:[0-9a-fA-F]{6,}|(?:chunk_uid|chunkUid|uid)\s*[:=]|(?:fund|quote|rag|web|fx|valhist|ann|div|fetched|doc|task):)[^\]]*$/i
 
 function isEvidenceCitation(
   uid: string,
   citationIndexMap?: ReadonlyMap<string, number>,
 ): boolean {
-  return (citationIndexMap?.has(uid) ?? false) || CITATION_UID_LIKE_RE.test(uid)
+  return (
+    (citationIndexMap?.has(uid) ?? false) ||
+    (citationIndexMap?.has(unwrapCitationToken(uid)) ?? false) ||
+    CITATION_UID_LIKE_RE.test(uid)
+  )
 }
 
 function buildLocalIndexMap(content: string): Map<string, number> {
   const map = new Map<string, number>()
+  const canonicalIndex = new Map<string, number>()
   for (const match of content.matchAll(CITATION_BRACKET_SCAN_RE)) {
     const uid = match[1]
     if (uid === 'UNTRUSTED_WEB_DATA') {
       continue
     }
-    if (CITATION_UID_LIKE_RE.test(uid) && !map.has(uid)) {
-      map.set(uid, map.size + 1)
+    if (CITATION_UID_LIKE_RE.test(uid)) {
+      const canonical = unwrapCitationToken(uid)
+      let idx = canonicalIndex.get(canonical)
+      if (idx === undefined) {
+        idx = canonicalIndex.size + 1
+        canonicalIndex.set(canonical, idx)
+        map.set(canonical, idx)
+      }
+      if (!map.has(uid)) {
+        map.set(uid, idx)
+      }
     }
   }
   return map
@@ -75,10 +92,10 @@ function renderInline(
   const baseText = streaming ? text.replace(TRAILING_PARTIAL_CITATION_RE, '') : text
   const cleaned = hideCitations
     ? baseText
-        .replace(/\[\/UNTRUSTED_WEB_DATA\]/g, '')
-        .replace(/\s+\[(?=[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/g, (m, offset: number) => {
+        .replace(/\[\/UNTRUSTED_WEB_DATA\]/gi, '')
+        .replace(/\s+\[(?=(?:(?:chunk_uid|chunkUid|uid)\s*[:=]\s*)?[A-Za-z0-9][A-Za-z0-9_.:-]{1,96}\])/gi, (m, offset: number) => {
           const rest = baseText.slice(offset + m.length - 1)
-          const match = /^\[([A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/.exec(rest)
+          const match = /^\[((?:chunk_uid|chunkUid|uid)\s*[:=]\s*[A-Za-z0-9_.:-]+|[A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/i.exec(rest)
           if (match && isEvidenceCitation(match[1], citationIndexMap)) {
             return ' ['
           }
@@ -105,9 +122,9 @@ function renderInline(
       }
     }
     const token = match[0]
-    if (token === '[/UNTRUSTED_WEB_DATA]') {
+    if (token.toUpperCase() === '[/UNTRUSTED_WEB_DATA]') {
       // 安全边界结束标记，不干扰阅读
-    } else if (token === '[UNTRUSTED_WEB_DATA]') {
+    } else if (token.toUpperCase() === '[UNTRUSTED_WEB_DATA]') {
       parts.push(<Fragment key={`uw-${key++}`}>外部网页</Fragment>)
     } else if (token === '[行情快照]' || token === '[财报快照]' || token === '[汇率快照]') {
       parts.push(
@@ -165,16 +182,18 @@ function renderInline(
       if (!isEvidenceCitation(uid, citationIndexMap)) {
         parts.push(<Fragment key={`br-${key++}`}>{token}</Fragment>)
       } else if (!hideCitations) {
-        const index = citationIndexMap?.get(uid)
+        const index = citationIndexMap?.get(uid) ?? citationIndexMap?.get(unwrapCitationToken(uid))
+        const meta = citationMetaMap?.get(uid) ?? citationMetaMap?.get(unwrapCitationToken(uid))
+        const targetUid = meta?.chunkUid ?? uid
         const displayText =
-          index !== undefined ? String(index) : sourceTypeLabel(citationMetaMap?.get(uid)?.sourceType, uid)
-        const tooltip = buildTooltip(uid, index, citationMetaMap?.get(uid))
+          index !== undefined ? String(index) : sourceTypeLabel(meta?.sourceType, targetUid)
+        const tooltip = buildTooltip(targetUid, index, meta)
         if (onCitationClick !== undefined) {
           parts.push(
             <sup key={`cite-${key++}`} className="ml-0.5 align-super">
               <button
                 type="button"
-                onClick={() => onCitationClick(uid)}
+                onClick={() => onCitationClick(targetUid)}
                 className="inline-flex h-4 min-w-[16px] -translate-y-0.5 items-center justify-center rounded-full bg-ai/10 px-1 font-mono text-[10px] font-semibold leading-none text-ai transition hover:bg-ai hover:text-white"
                 title={tooltip}
                 aria-label={`查看引用 ${tooltip}`}

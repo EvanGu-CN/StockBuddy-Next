@@ -36,6 +36,13 @@ test('truncated citation markers left by historical summaries are removed', () =
   assert.equal(cleaned.includes('b6e8'), false)
 })
 
+test('wrapped chunk_uid markers and truncated variants are removed from summaries', () => {
+  const cleaned = cleanReportSummary('归母净利 722.01 亿元 [chunk_uid:158691908efe373f7138]，同比 +42.28% [chunk_uid:15869')
+  assert.equal(cleaned, '归母净利 722.01 亿元，同比 +42.28%')
+  assert.equal(cleaned.includes('chunk_uid'), false)
+  assert.equal(cleaned.includes('158691908efe373f7138'), false)
+})
+
 test('ledger context parts do not repeat the stock name already in the conversation title', () => {
   assert.deepEqual(
     compactContextParts(['问段永平', '中国平安', '中国平安 · 刚才系统给中国平安算出的 AI 加权现值是 75…']),

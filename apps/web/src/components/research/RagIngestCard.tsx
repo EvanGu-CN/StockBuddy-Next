@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api/client'
-import type { RagDocument } from '../../api/types'
+import type { RagDocument, RagSyncResult } from '../../api/types'
 import { errorText } from '../../lib/errors'
 import { EMPTY } from '../../lib/format'
 import {
@@ -80,9 +80,30 @@ export default function RagIngestCard({
   const [step1Done, setStep1Done] = useState(false)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [completedBanner, setCompletedBanner] = useState<CompletedIngestBanner | null>(null)
+  const [syncResult, setSyncResult] = useState<RagSyncResult | null>(null)
   const [docScope, setDocScope] = useState<'CURRENT' | 'ALL'>('CURRENT')
 
   const activeKey = subjectKey(subject.market, subject.secid)
+
+  const syncMutation = useMutation({
+    mutationFn: (target: ResearchSubject) =>
+      api.rag.syncFilings({
+        market: target.market,
+        secid: target.secid,
+        stockName: target.stockName,
+        maxDocs: 3,
+      }),
+    onSuccess: (result) => {
+      setSyncResult(result)
+      void queryClient.invalidateQueries({ queryKey: ['rag-documents'] })
+    },
+  })
+
+  useEffect(() => {
+    setSyncResult(null)
+    syncMutation.reset()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKey])
 
   const uploadMutation = useMutation({
     mutationFn: async (payload: {
@@ -250,8 +271,51 @@ export default function RagIngestCard({
             文件优先识别 · 自动绑定顶部标的 · SHA-256 重复文件秒传
           </p>
         </div>
-        <span className="num text-xs text-slate-500">PDF ≤ 20MB</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-ghost px-3 py-1.5 text-xs font-medium"
+            disabled={syncMutation.isPending || uploadMutation.isPending}
+            onClick={() => {
+              setSyncResult(null)
+              syncMutation.mutate(subject)
+            }}
+          >
+            {syncMutation.isPending ? '正在同步官方财报…' : '一键同步官方财报'}
+          </button>
+          <span className="num text-xs text-slate-500">PDF ≤ 20MB</span>
+        </div>
       </div>
+
+      {syncMutation.isError && (
+        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          {errorText(syncMutation.error, '官方财报同步失败，请稍后重试或手动上传 PDF')}
+        </div>
+      )}
+
+      {syncResult !== null && !syncMutation.isPending && (
+        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-emerald-300">
+              {syncResult.totalAvailable === 0
+                ? '暂未检索到可自动拉取的官方定期报告 PDF，可在下方手动上传'
+                : `官方财报同步完成：新入库 ${syncResult.ingestedCount} 份，已有跳过 ${syncResult.skippedCount} 份${syncResult.failedCount > 0 ? `，失败 ${syncResult.failedCount} 份` : ''}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => onQuickSearchStock(subject)}
+              className="btn-ghost px-2 py-0.5 text-xs"
+            >
+              立即检索
+            </button>
+          </div>
+          {syncResult.synced.length > 0 && (
+            <div className="text-slate-200">
+              新增：{syncResult.synced.map((item) => item.title ?? item.fiscalPeriod ?? '报告').join('、')}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 文件优先拖拽热区 */}
       <div
@@ -590,6 +654,11 @@ export default function RagIngestCard({
                   <span className="pill bg-slate-500/15 text-slate-300">
                     {sourceTypeLabel(document.sourceType)}
                   </span>
+                  {document.shared === true && (
+                    <span className="pill bg-emerald-500/15 text-emerald-300">
+                      官方同步
+                    </span>
+                  )}
                   {document.fiscalPeriod !== null && document.fiscalPeriod !== '' && (
                     <span className="num pill bg-ink/80 text-slate-300 border border-line">
                       {document.fiscalPeriod}

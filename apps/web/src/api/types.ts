@@ -444,6 +444,38 @@ export interface RagDocument {
   pageCount: number | null
   status: string
   createdAt: string
+  shared?: boolean
+}
+
+export interface RagSyncItem {
+  docUid: string | null
+  title: string | null
+  sourceType: string | null
+  fiscalPeriod: string | null
+  pageCount: number | null
+  chunkCount: number | null
+  reason: string | null
+}
+
+export interface RagSyncFailedItem {
+  title: string | null
+  sourceType: string | null
+  fiscalPeriod: string | null
+  error: string | null
+}
+
+export interface RagSyncResult {
+  market: Market
+  secid: string
+  stockName: string
+  totalAvailable: number
+  ingestedCount: number
+  skippedCount: number
+  failedCount: number
+  elapsedMs: number
+  synced: RagSyncItem[]
+  skipped: RagSyncItem[]
+  failed: RagSyncFailedItem[]
 }
 
 /** 公司上下文：财报快照（N-01）。数值均为十进制字符串，缺失为 null，不补零。 */
@@ -624,6 +656,12 @@ export interface AgentMetricConflict {
 
 export interface AgentTrace {
   mode: string
+  prefetch?: {
+    tools: string[]
+    items: number
+    ragSynced?: number
+    elapsedMs: number
+  }
   roles: AgentRoleTrace[]
   ledger: {
     total: number
@@ -637,6 +675,7 @@ export interface AgentTrace {
     invalidCitations: number
     uncitedFindings: number
     remainingGaps?: string[]
+    remainingGapsSource?: string
   }
   budget: {
     maxWorkers: number

@@ -63,6 +63,8 @@ export function splitReportSections(markdown: string): ReportSection[] {
 
 export const SOURCE_ENUM_LABELS: Record<string, string> = {
   FUNDAMENTALS: '财报数据',
+  FINANCIAL_DETAILS: '三表明细',
+  SEGMENT_BREAKDOWN: '主营构成',
   EXTERNAL_WEB: '联网资料',
   ANNOUNCEMENT: '公告',
   DIVIDEND: '分红记录',
@@ -178,14 +180,24 @@ export interface IndexedReportCitation extends ReportCitation {
   index: number
 }
 
-export const CITATION_UID_LIKE_RE =
-  /^(?:(?:fund|web|quote|valhist|ann|div|rag|fetched):[A-Za-z0-9_.:-]+|c-[A-Za-z0-9_.:-]+|demo-[A-Za-z0-9_.:-]+|[a-f0-9]{12,}(?:-p\d+-[ct]\d+)?|\S+-p\d+-[ct]\d+)$/i
+const CITATION_WRAPPER_PREFIX_RE = /^(?:chunk_uid|chunkUid|uid)\s*[:=]\s*/i
 
-export const CITATION_BRACKET_SCAN_RE = /\[([A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/g
+/** 剥离模型偶发添加的 `chunk_uid:` / `chunkUid=` / `uid:` 外壳。 */
+export function unwrapCitationToken(raw: string): string {
+  return (raw ?? '').trim().replace(CITATION_WRAPPER_PREFIX_RE, '').trim()
+}
+
+export const CITATION_UID_LIKE_RE =
+  /^(?:(?:chunk_uid|chunkUid|uid)\s*[:=]\s*[A-Za-z0-9_.:-]+|(?:fund|findet|seg|web|quote|valhist|ann|div|rag|fetched|fx|doc|task):[A-Za-z0-9_.:-]+|c-[A-Za-z0-9_.:-]+|demo-[A-Za-z0-9_.:-]+|[a-f0-9]{12,}(?:-p\d+-[ct]\d+)?|\S+-p\d+-[ct]\d+)$/i
+
+export const CITATION_BRACKET_SCAN_RE =
+  /\[((?:chunk_uid|chunkUid|uid)\s*[:=]\s*[A-Za-z0-9_.:-]+|[A-Za-z0-9][A-Za-z0-9_.:-]{1,96})\]/gi
 
 export function sourceTypeLabel(sourceType?: string | null, chunkUid?: string): string {
   const type = (sourceType ?? '').trim().toUpperCase()
   if (type === 'FUNDAMENTALS') return '财报'
+  if (type === 'FINANCIAL_DETAILS') return '三表明细'
+  if (type === 'SEGMENT_BREAKDOWN') return '主营构成'
   if (type === 'QUOTE') return '行情'
   if (type === 'VALUATION_HISTORY') return '历史分位'
   if (type === 'DIVIDEND') return '分红'
@@ -195,6 +207,8 @@ export function sourceTypeLabel(sourceType?: string | null, chunkUid?: string): 
 
   const uid = (chunkUid ?? '').trim().toLowerCase()
   if (uid.startsWith('fund:')) return '财报'
+  if (uid.startsWith('findet:')) return '三表明细'
+  if (uid.startsWith('seg:')) return '主营构成'
   if (uid.startsWith('quote:')) return '行情'
   if (uid.startsWith('valhist:')) return '历史分位'
   if (uid.startsWith('div:')) return '分红'
@@ -231,6 +245,12 @@ export function formatReportCitationTitle(citation: ReportCitation): string {
   if (uid.startsWith('fund:')) {
     return `财报快照（${date}）`
   }
+  if (uid.startsWith('findet:')) {
+    return `三表明细（${date}）`
+  }
+  if (uid.startsWith('seg:')) {
+    return `主营构成（${date}）`
+  }
   if (uid.startsWith('quote:')) {
     return '实时行情快照'
   }
@@ -264,6 +284,8 @@ export function formatReportCitationTitle(citation: ReportCitation): string {
 
 const CITATION_SOURCE_LABELS: Record<string, string> = {
   FUNDAMENTALS: '财报数据',
+  FINANCIAL_DETAILS: '三表明细',
+  SEGMENT_BREAKDOWN: '主营构成',
   QUOTE: '实时行情',
   VALUATION_HISTORY: '历史估值分位',
   DIVIDEND: '分红记录',
@@ -318,29 +340,76 @@ export function buildCitationRegistry(
   orderedCitations: IndexedReportCitation[]
 } {
   const byUid = new Map<string, ReportCitation>()
+  const suffixCounts = new Map<string, number>()
+  const suffixCandidate = new Map<string, string>()
+
   for (const item of citations) {
     if (!byUid.has(item.chunkUid)) {
       byUid.set(item.chunkUid, item)
+      const colonIdx = item.chunkUid.indexOf(':')
+      if (colonIdx > 0) {
+        const suffix = item.chunkUid.slice(colonIdx + 1).toLowerCase()
+        if (suffix.length >= 8) {
+          suffixCounts.set(suffix, (suffixCounts.get(suffix) ?? 0) + 1)
+          suffixCandidate.set(suffix, item.chunkUid)
+        }
+      }
     }
+  }
+
+  const bySuffix = new Map<string, string>()
+  for (const [suffix, count] of suffixCounts.entries()) {
+    if (count === 1) {
+      const target = suffixCandidate.get(suffix)
+      if (target !== undefined) {
+        bySuffix.set(suffix, target)
+      }
+    }
+  }
+
+  const resolveCanonical = (rawUid: string): string => {
+    if (byUid.has(rawUid)) {
+      return rawUid
+    }
+    const unwrapped = unwrapCitationToken(rawUid)
+    if (byUid.has(unwrapped)) {
+      return unwrapped
+    }
+    const fromSuffix = bySuffix.get(unwrapped.toLowerCase())
+    if (fromSuffix !== undefined) {
+      return fromSuffix
+    }
+    return unwrapped
   }
 
   const indexMap = new Map<string, number>()
   const metaMap = new Map<string, IndexedReportCitation>()
   const orderedCitations: IndexedReportCitation[] = []
 
-  const register = (uid: string) => {
-    if (indexMap.has(uid)) {
+  const register = (rawUid: string) => {
+    const canonicalUid = resolveCanonical(rawUid)
+    const existingIndex = indexMap.get(canonicalUid)
+    if (existingIndex !== undefined) {
+      const existingMeta = metaMap.get(canonicalUid)
+      if (existingMeta !== undefined && !indexMap.has(rawUid)) {
+        indexMap.set(rawUid, existingIndex)
+        metaMap.set(rawUid, existingMeta)
+      }
       return
     }
     const nextIndex = orderedCitations.length + 1
-    const base = byUid.get(uid) ?? {
-      chunkUid: uid,
+    const base = byUid.get(canonicalUid) ?? {
+      chunkUid: canonicalUid,
       pageNo: null,
       sectionPath: null,
     }
-    const indexed: IndexedReportCitation = { ...base, index: nextIndex }
-    indexMap.set(uid, nextIndex)
-    metaMap.set(uid, indexed)
+    const indexed: IndexedReportCitation = { ...base, chunkUid: canonicalUid, index: nextIndex }
+    indexMap.set(canonicalUid, nextIndex)
+    metaMap.set(canonicalUid, indexed)
+    if (rawUid !== canonicalUid) {
+      indexMap.set(rawUid, nextIndex)
+      metaMap.set(rawUid, indexed)
+    }
     orderedCitations.push(indexed)
   }
 
@@ -349,7 +418,13 @@ export function buildCitationRegistry(
     if (uid === 'UNTRUSTED_WEB_DATA') {
       continue
     }
-    if (byUid.has(uid) || CITATION_UID_LIKE_RE.test(uid)) {
+    const unwrapped = unwrapCitationToken(uid)
+    if (
+      byUid.has(uid) ||
+      byUid.has(unwrapped) ||
+      bySuffix.has(unwrapped.toLowerCase()) ||
+      CITATION_UID_LIKE_RE.test(uid)
+    ) {
       register(uid)
     }
   }

@@ -39,6 +39,19 @@ class InMemoryMetadataStore:
     def replace_chunks(self, doc_uid: str, chunks: list[ParsedChunk]) -> None:
         self.chunks[doc_uid] = list(chunks)
 
+    def has_parsed_document(self, doc_uid: str) -> bool:
+        doc = self.documents.get(doc_uid)
+        return bool(doc and doc.get("status") == "PARSED")
+
+    def has_official_documents(self, market: str, secid: str) -> bool:
+        return any(
+            doc.get("market") == market
+            and doc.get("secid") == secid
+            and doc.get("user_id") is None
+            and doc.get("status") == "PARSED"
+            for doc in self.documents.values()
+        )
+
 
 class MySqlMetadataStore:
     """Writes ``rag_documents`` / ``rag_chunks_meta`` with parameterized SQL only."""
@@ -82,6 +95,32 @@ class MySqlMetadataStore:
                         for chunk in chunks
                     ],
                 )
+
+    def has_parsed_document(self, doc_uid: str) -> bool:
+        sql = "SELECT 1 FROM rag_documents WHERE doc_uid = %s AND status = 'PARSED' LIMIT 1"
+        try:
+            with self._connection_factory() as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(sql, (doc_uid,))
+                    return cursor.fetchone() is not None
+        except Exception as exc:
+            logger.warning("mysql has_parsed_document failed: %s", exc)
+            return False
+
+    def has_official_documents(self, market: str, secid: str) -> bool:
+        sql = (
+            "SELECT 1 FROM rag_documents "
+            "WHERE market = %s AND secid = %s AND user_id IS NULL AND status = 'PARSED' "
+            "LIMIT 1"
+        )
+        try:
+            with self._connection_factory() as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(sql, (market, secid))
+                    return cursor.fetchone() is not None
+        except Exception as exc:
+            logger.warning("mysql has_official_documents failed: %s", exc)
+            return False
 
     def search_ngram(self, query: str, *, market: str, secid: str,
                      user_id: int | None = None, limit: int = 20) -> list[dict[str, Any]]:
@@ -202,16 +241,26 @@ class Ingestor:
         self._retriever = retriever
         self._metadata_store = metadata_store or InMemoryMetadataStore()
 
+    @property
+    def metadata_store(self) -> Any:
+        return self._metadata_store
+
     def ingest(self, content: bytes, *, market: str, secid: str, user_id: int | None,
                stock_name: str, title: str, source_type: str = "OTHER",
                fiscal_period: str | None = None, file_name: str | None = None,
                source_url: str | None = None, doc_uid: str | None = None,
-               chunk_size: int = 500, overlap: int = 50) -> IngestResult:
+               chunk_size: int = 500, overlap: int = 50,
+               max_pages: int | None = None) -> IngestResult:
         validate_scope(market, secid)
         if not content:
             raise ValueError("PDF 内容为空")
         uid = doc_uid or hashlib.md5(content).hexdigest()
-        chunks, page_count = parse_pdf_bytes(content, uid, chunk_size, overlap)
+        if max_pages is not None:
+            chunks, page_count = parse_pdf_bytes(
+                content, uid, chunk_size, overlap, max_pages=max_pages
+            )
+        else:
+            chunks, page_count = parse_pdf_bytes(content, uid, chunk_size, overlap)
         if not chunks:
             raise ValueError("PDF 解析失败或无可提取内容")
 

@@ -10,6 +10,7 @@ import com.stockbuddy.core.common.MarketValidator;
 import com.stockbuddy.core.controller.dto.RagDocumentView;
 import com.stockbuddy.core.controller.dto.RagSearchHit;
 import com.stockbuddy.core.controller.dto.RagSearchResponse;
+import com.stockbuddy.core.controller.dto.RagSyncResultView;
 import com.stockbuddy.core.domain.entity.RagDocument;
 import com.stockbuddy.core.domain.mapper.RagDocumentMapper;
 import org.slf4j.Logger;
@@ -156,7 +157,7 @@ public class RagService {
 
     public List<RagDocumentView> list(Long userId) {
         return documentMapper.selectList(new LambdaQueryWrapper<RagDocument>()
-                        .eq(RagDocument::getUserId, userId)
+                        .and(w -> w.eq(RagDocument::getUserId, userId).or().isNull(RagDocument::getUserId))
                         .orderByDesc(RagDocument::getId))
                 .stream()
                 .map(RagDocumentView::from)
@@ -167,10 +168,94 @@ public class RagService {
         RagDocument document = documentMapper.selectOne(new LambdaQueryWrapper<RagDocument>()
                 .eq(RagDocument::getDocUid, docUid)
                 .last("LIMIT 1"));
-        if (document == null || !userId.equals(document.getUserId())) {
+        if (document == null || (document.getUserId() != null && !userId.equals(document.getUserId()))) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "文档不存在");
         }
         return RagDocumentView.from(document);
+    }
+
+    public RagSyncResultView syncFilings(Long userId, String market, String secid,
+                                         String stockName, Integer maxDocs) {
+        MarketValidator.validate(market, secid);
+        requireText(stockName, "stockName 不能为空");
+        int safeMaxDocs = maxDocs == null ? 3 : Math.max(1, Math.min(maxDocs, 5));
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("market", market);
+        payload.put("secid", secid);
+        payload.put("stock_name", stockName.trim());
+        payload.put("max_docs", safeMaxDocs);
+        Map<String, Object> response;
+        try {
+            response = aiEngineClient.ragSyncFilings(payload);
+        } catch (RestClientResponseException ex) {
+            log.warn("RAG sync-filings rejected: userId={}, market={}, secid={}, status={}",
+                    userId, market, secid, ex.getStatusCode().value());
+            if (ex.getStatusCode().is4xxClientError()) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, extractErrorDetail(ex));
+            }
+            throw new BusinessException(ErrorCode.UPSTREAM_ERROR, "官方财报同步失败");
+        } catch (RuntimeException ex) {
+            log.error("RAG sync-filings failed: userId={}, market={}, secid={}", userId, market, secid, ex);
+            throw new BusinessException(ErrorCode.UPSTREAM_ERROR, "官方财报同步失败");
+        }
+        if (response == null) {
+            return new RagSyncResultView(market, secid, stockName, 0, 0, 0, 0, 0,
+                    List.of(), List.of(), List.of());
+        }
+        return new RagSyncResultView(
+                firstNonBlank(asString(response.get("market")), market),
+                firstNonBlank(asString(response.get("secid")), secid),
+                firstNonBlank(asString(response.get("stockName")), stockName),
+                intOrZero(response.get("totalAvailable")),
+                intOrZero(response.get("ingestedCount")),
+                intOrZero(response.get("skippedCount")),
+                intOrZero(response.get("failedCount")),
+                intOrZero(response.get("elapsedMs")),
+                parseSyncedItems(response.get("synced")),
+                parseSyncedItems(response.get("skipped")),
+                parseFailedItems(response.get("failed")));
+    }
+
+    private static int intOrZero(Object value) {
+        Integer parsed = asInteger(value);
+        return parsed == null ? 0 : parsed;
+    }
+
+    private static List<RagSyncResultView.SyncedItem> parseSyncedItems(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<RagSyncResultView.SyncedItem> items = new ArrayList<>();
+        for (Object entry : list) {
+            if (entry instanceof Map<?, ?> map) {
+                items.add(new RagSyncResultView.SyncedItem(
+                        asString(map.get("docUid")),
+                        asString(map.get("title")),
+                        asString(map.get("sourceType")),
+                        asString(map.get("fiscalPeriod")),
+                        asInteger(map.get("pageCount")),
+                        asInteger(map.get("chunkCount")),
+                        asString(map.get("reason"))));
+            }
+        }
+        return items;
+    }
+
+    private static List<RagSyncResultView.FailedItem> parseFailedItems(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<RagSyncResultView.FailedItem> items = new ArrayList<>();
+        for (Object entry : list) {
+            if (entry instanceof Map<?, ?> map) {
+                items.add(new RagSyncResultView.FailedItem(
+                        asString(map.get("title")),
+                        asString(map.get("sourceType")),
+                        asString(map.get("fiscalPeriod")),
+                        asString(map.get("error"))));
+            }
+        }
+        return items;
     }
 
     public RagSearchResponse search(Long userId, String query, String market, String secid, Integer topK) {
