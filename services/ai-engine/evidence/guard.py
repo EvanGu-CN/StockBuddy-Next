@@ -67,4 +67,4 @@ def wrap_untrusted(content: str) -> str:
 
 
 def is_untrusted_source(source_type: str | None) -> bool:
-    return str(source_type or "").upper() == "EXTERNAL_WEB"
+    return str(source_type or "").upper() in {"EXTERNAL_WEB", "MCP_EXTERNAL"}

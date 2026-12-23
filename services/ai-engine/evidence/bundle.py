@@ -29,6 +29,7 @@ SOURCE_LABELS = {
     "FX": "汇率快照",
     "ANNOUNCEMENT": "公司公告",
     "EXTERNAL_WEB": "外部网页",
+    "MCP_EXTERNAL": "外部 MCP",
     "TASK": "任务预置证据",
 }
 
@@ -43,6 +44,7 @@ SHORT_LABELS = {
     "FX": "汇率",
     "ANNOUNCEMENT": "公告",
     "EXTERNAL_WEB": "网页",
+    "MCP_EXTERNAL": "MCP",
     "TASK": "预置",
 }
 

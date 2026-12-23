@@ -97,6 +97,12 @@ class Settings:
     evidence_tool_total_timeout: float
     evidence_fetch_domains: tuple[str, ...]
     evidence_fetch_max_chars: int
+    mcp_server_token: str
+    mcp_client_url: str
+    mcp_client_token: str
+    mcp_client_allowed_tools: tuple[str, ...]
+    mcp_client_timeout_seconds: float
+    mcp_client_max_chars: int
     engine_version: str
     timezone: str
     service_port: int
@@ -179,6 +185,12 @@ def _build() -> Settings:
             "EVIDENCE_FETCH_DOMAINS",
             "eastmoney.com,cninfo.com.cn,hkexnews.hk,sina.com.cn,stcn.com,cs.com.cn,10jqka.com.cn"),
         evidence_fetch_max_chars=_int("EVIDENCE_FETCH_MAX_CHARS", 2400),
+        mcp_server_token=os.getenv("MCP_SERVER_TOKEN", "").strip(),
+        mcp_client_url=os.getenv("MCP_CLIENT_URL", "").strip(),
+        mcp_client_token=os.getenv("MCP_CLIENT_TOKEN", "").strip(),
+        mcp_client_allowed_tools=_csv("MCP_CLIENT_ALLOWED_TOOLS", ""),
+        mcp_client_timeout_seconds=max(1.0, _float("MCP_CLIENT_TIMEOUT_SECONDS", 8.0)),
+        mcp_client_max_chars=max(200, _int("MCP_CLIENT_MAX_CHARS", 2000)),
         engine_version=os.getenv("ENGINE_VERSION", "v2.0.0"),
         timezone=os.getenv("APP_TIMEZONE", "Asia/Shanghai"),
         service_port=_int("AI_ENGINE_PORT", 8091),

@@ -191,7 +191,8 @@ class EvidenceToolbox:
                  dividend_provider: Any = None,
                  fx_provider: Any = None,
                  financial_details_provider: Any = None,
-                 segment_provider: Any = None) -> None:
+                 segment_provider: Any = None,
+                 mcp_adapter: Any = None) -> None:
         self._retriever = retriever
         self._fundamental = fundamental_provider
         self._quote = quote_provider
@@ -201,6 +202,7 @@ class EvidenceToolbox:
         self._fx = fx_provider
         self._financial_details = financial_details_provider
         self._segment = segment_provider
+        self._mcp_adapter = mcp_adapter
         self._tavily = tavily_provider
         self._http_get = http_get
         self._domains = tuple(str(item or "").strip().lower().lstrip(".")
@@ -225,6 +227,8 @@ class EvidenceToolbox:
             specs.append(_EXTRA_TOOL_SPECS["financial_details"])
         if self._segment is not None:
             specs.append(_EXTRA_TOOL_SPECS["segment_breakdown"])
+        if self._mcp_adapter is not None:
+            specs.extend(self._mcp_adapter.tool_specs())
         return specs
 
     async def dispatch(self, name: str, task: dict[str, Any],
@@ -251,7 +255,36 @@ class EvidenceToolbox:
             return await self._fx_rate(task, args)
         if name == "fetch_url":
             return await self._fetch_url(task, args)
+        if name.startswith("mcp__"):
+            return await self._dispatch_mcp(name, task, args)
         raise ToolError(f"unknown tool: {name or '(empty)'}")
+
+    async def _dispatch_mcp(self, name: str, task: dict[str, Any],
+                            args: dict[str, Any]) -> tuple[list[EvidenceItem], dict[str, Any]]:
+        if self._mcp_adapter is None:
+            raise ToolError(f"unknown tool: {name}")
+        from mcp.client import McpClientError
+
+        try:
+            return await self._mcp_adapter.call_tool(name, task, args)
+        except ToolBlockedError:
+            # Never mask security allow-list violations behind fallback handlers.
+            raise
+        except (McpClientError, TimeoutError, httpx.HTTPError) as exc:
+            remote = name[len("mcp__"):].lower()
+            fallbacks = {
+                "rag_search": self._rag_search,
+                "financial_snapshot": self._financial_snapshot,
+                "quote_snapshot": self._quote_snapshot,
+            }
+            local_fn = fallbacks.get(remote)
+            if local_fn is not None:
+                items, detail = await local_fn(task, args)
+                merged = dict(detail or {})
+                merged["mcpFallback"] = True
+                merged["mcpError"] = str(exc)[:160]
+                return items, merged
+            return [], {"hits": 0, "degraded": True, "mcpError": str(exc)[:160]}
 
     async def _rag_search(self, task: dict[str, Any], args: dict[str, Any]):
         query = " ".join(str(args.get("query") or "").split())

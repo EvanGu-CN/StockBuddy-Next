@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 import redis.asyncio as redis
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from core import security_crypto
@@ -257,6 +257,32 @@ async def lifespan(app: FastAPI):
     app.state.rag_ingestor = Ingestor(app.state.rag_retriever, metadata_store=mysql_store)
     app.state.filing_sync_service = FilingSyncService(app.state.rag_ingestor)
 
+    from mcp.client import ControlledMcpClient, McpToolAdapter
+    from mcp.server import ReadOnlyMcpServer
+
+    app.state.mcp_server = ReadOnlyMcpServer(
+        retriever=app.state.rag_retriever,
+        fundamental_provider=app.state.fundamental_provider,
+        quote_provider=app.state.quote_aggregator,
+    )
+    app.state.mcp_adapter = None
+    if settings.mcp_client_url and settings.mcp_client_allowed_tools:
+        mcp_adapter = McpToolAdapter(
+            ControlledMcpClient(
+                settings.mcp_client_url,
+                token=settings.mcp_client_token,
+                timeout_seconds=settings.mcp_client_timeout_seconds,
+            ),
+            allowed_tools=settings.mcp_client_allowed_tools,
+            max_chars=settings.mcp_client_max_chars,
+        )
+        try:
+            await mcp_adapter.refresh_tools()
+            app.state.mcp_adapter = mcp_adapter
+            logger.info("MCP adapter initialized with %d whitelisted tools", len(mcp_adapter.tool_specs()))
+        except Exception as exc:  # external MCP is optional; startup must stay resilient
+            logger.warning("MCP adapter unavailable at startup: %s", exc)
+
     # Interactive Ask-DYP + Kafka runners share one tiered LLMProviderChain with retry,
     # circuit breaker, fallback, and Prometheus metrics.
     from core.llm_router import ProviderMetrics, build_default_llm_chain
@@ -334,6 +360,7 @@ async def lifespan(app: FastAPI):
                 fx_provider=app.state.fx_provider,
                 financial_details_provider=app.state.financial_details_provider,
                 segment_provider=app.state.segment_provider,
+                mcp_adapter=app.state.mcp_adapter,
             )
             evidence_tool_loop = EvidenceToolLoop(
                 evidence_toolbox,
@@ -853,6 +880,58 @@ def create_app() -> FastAPI:
         metrics = getattr(request.app.state, "llm_metrics", None)
         body = metrics.render_prometheus() if metrics is not None else ""
         return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    @application.post("/mcp", include_in_schema=False)
+    async def mcp_post(request: Request):
+        from mcp.protocol import PARSE_ERROR, jsonrpc_error
+        from mcp.server import McpAuthError, ReadOnlyMcpServer
+
+        server = getattr(request.app.state, "mcp_server", None) or ReadOnlyMcpServer()
+        try:
+            server.verify_bearer(request.headers.get("Authorization"))
+        except McpAuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"error": str(exc)})
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content=jsonrpc_error(None, PARSE_ERROR, "invalid JSON payload"),
+            )
+        status_code, body, headers = await server.handle_jsonrpc(
+            payload,
+            session_id=request.headers.get("Mcp-Session-Id"),
+        )
+        if body is None:
+            return Response(status_code=status_code, headers=headers)
+        return JSONResponse(status_code=status_code, content=body, headers=headers)
+
+    @application.delete("/mcp", include_in_schema=False)
+    async def mcp_delete(request: Request):
+        from mcp.server import McpAuthError, ReadOnlyMcpServer
+
+        server = getattr(request.app.state, "mcp_server", None) or ReadOnlyMcpServer()
+        try:
+            server.verify_bearer(request.headers.get("Authorization"))
+        except McpAuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"error": str(exc)})
+        server.terminate_session(request.headers.get("Mcp-Session-Id"))
+        return Response(status_code=204)
+
+    @application.get("/mcp", include_in_schema=False)
+    async def mcp_get(request: Request):
+        from mcp.server import McpAuthError, ReadOnlyMcpServer
+
+        server = getattr(request.app.state, "mcp_server", None) or ReadOnlyMcpServer()
+        try:
+            server.verify_bearer(request.headers.get("Authorization"))
+        except McpAuthError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"error": str(exc)})
+        return JSONResponse(
+            status_code=405,
+            headers={"Allow": "POST, DELETE"},
+            content={"error": "Method Not Allowed"},
+        )
 
     return application
 
