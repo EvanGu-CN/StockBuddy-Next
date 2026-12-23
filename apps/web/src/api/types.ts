@@ -1211,3 +1211,51 @@ export interface MarketOverviewView {
   sectors: MarketSectionView<MarketSectorView>
   coverage: MarketSectionView<MarketCoverageView>
 }
+
+export type FeedbackTargetType = 'VALUATION' | 'RESEARCH' | 'ASK_DYP'
+export type FeedbackRating = 'UP' | 'DOWN'
+export type FeedbackReasonTag = 'NUMBER_ERROR' | 'MISSING_CITATION' | 'OVER_CONSERVATIVE' | 'OTHER'
+
+export interface FeedbackItem {
+  id: number
+  targetType: FeedbackTargetType
+  targetId: string
+  market: Market | null
+  secid: string | null
+  stockName: string | null
+  rating: FeedbackRating
+  reasonTag: FeedbackReasonTag | null
+  comment: string | null
+  promptSnippet: string | null
+  status: string
+  evalCaseId: number | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface FeedbackSummary {
+  totalCount: number
+  upCount: number
+  downCount: number
+  promotedCount: number
+  items: FeedbackItem[]
+}
+
+export interface FeedbackEvalExport {
+  dataset: string
+  exportedAt: string
+  count: number
+  cases: Array<{
+    market: Market
+    secid: string
+    stockName: string
+    category: string
+    targetType: FeedbackTargetType
+    targetId: string
+    reasonTag: FeedbackReasonTag | null
+    comment: string | null
+    promptSnippet: string | null
+    status: string
+    evalCaseId: number | null
+  }>
+}

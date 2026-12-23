@@ -32,7 +32,7 @@ class FlywayMigrationTest {
                 .load()
                 .migrate();
 
-        assertThat(result.migrationsExecuted).isEqualTo(29);
+        assertThat(result.migrationsExecuted).isEqualTo(30);
 
         Set<String> tables = new HashSet<>();
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
@@ -67,7 +67,7 @@ class FlywayMigrationTest {
                 "research_report_revisions", "research_report_links",
                 "research_conversations", "research_messages",
                 "market_index_quotes", "index_valuation_daily",
-                "market_breadth_daily", "market_sector_daily");
+                "market_breadth_daily", "market_sector_daily", "ai_feedback");
     }
 
     /**

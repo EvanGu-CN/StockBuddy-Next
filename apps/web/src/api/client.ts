@@ -16,6 +16,12 @@ import type {
   CashAccount,
   Currency,
   ConnectivityTestResult,
+  FeedbackEvalExport,
+  FeedbackItem,
+  FeedbackRating,
+  FeedbackReasonTag,
+  FeedbackSummary,
+  FeedbackTargetType,
   EvalCase,
   EvalRun,
   FundamentalsView,
@@ -534,6 +540,33 @@ export const api = {
     /** O-06：固定样本安全演练；drill ∈ PROMPT_INJECTION / BYOK_BOUNDARY / HMAC_REPLAY / OUTPUT_SANITIZE。 */
     runDrill: (drill: string) =>
       request<SecurityDrillResult>(`/api/v2/security/drills/${drill}`, { method: 'POST' }),
+  },
+  feedback: {
+    submit: (payload: {
+      targetType: FeedbackTargetType
+      targetId: string
+      market?: string | null
+      secid?: string | null
+      stockName?: string | null
+      rating: FeedbackRating
+      reasonTag?: FeedbackReasonTag | null
+      comment?: string | null
+      promptSnippet?: string | null
+    }) => request<FeedbackItem>('/api/v2/feedback', json(payload)),
+    list: (opts?: { rating?: FeedbackRating; targetType?: FeedbackTargetType }) => {
+      const params = new URLSearchParams()
+      if (opts?.rating) params.set('rating', opts.rating)
+      if (opts?.targetType) params.set('targetType', opts.targetType)
+      const suffix = params.toString()
+      return request<FeedbackSummary>(`/api/v2/feedback${suffix ? `?${suffix}` : ''}`)
+    },
+    mine: (targetType: FeedbackTargetType, targetIds: string[]) =>
+      request<Record<string, FeedbackItem>>(
+        `/api/v2/feedback/mine?targetType=${encodeURIComponent(targetType)}&targetIds=${encodeURIComponent(targetIds.join(','))}`,
+      ),
+    promoteEval: (id: number) =>
+      request<FeedbackItem>(`/api/v2/feedback/${id}/promote-eval`, { method: 'POST' }),
+    exportEval: () => request<FeedbackEvalExport>('/api/v2/feedback/eval-export'),
   },
 }
 

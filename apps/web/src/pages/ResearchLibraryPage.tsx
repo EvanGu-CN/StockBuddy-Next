@@ -11,6 +11,7 @@ import AgentTracePanel from '../components/research/AgentTracePanel'
 import ReportReadingView from '../components/research/ReportReadingView'
 import EmptyState from '../components/EmptyState'
 import ErrorState from '../components/ErrorState'
+import FeedbackBar from '../components/FeedbackBar'
 import MarkdownView from '../components/MarkdownView'
 import PageHeader from '../components/PageHeader'
 import { SkeletonText } from '../components/Skeleton'
@@ -142,6 +143,14 @@ function ValuationDetailPanel({
           >
             重新估值
           </Link>
+          <FeedbackBar
+            targetType="VALUATION"
+            targetId={detail.id}
+            market={detail.market}
+            secid={detail.secid}
+            stockName={detail.stockName}
+            promptSnippet={detail.fullReportMd?.slice(0, 200) ?? null}
+          />
         </div>
       </div>
 
@@ -847,6 +856,14 @@ export default function ResearchLibraryPage() {
                   <button className="btn-danger" disabled={removeReport.isPending} onClick={() => void requestRemove()}>
                     删除研报
                   </button>
+                  <FeedbackBar
+                    targetType="RESEARCH"
+                    targetId={detail.id}
+                    market={detail.market}
+                    secid={detail.secid}
+                    stockName={stockNameByKey.get(`${detail.market}:${detail.secid}`) ?? detail.title}
+                    promptSnippet={detail.summary ?? detail.title}
+                  />
                 </div>
               </div>
 

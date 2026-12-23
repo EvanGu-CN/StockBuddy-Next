@@ -7,6 +7,7 @@ import type { Batch, Market, Stock, StockCandidate, Valuation, ValuationMode } f
 import EmptyState from '../components/EmptyState'
 import { useCompanyDrawer } from '../components/CompanyDrawer'
 import ErrorState from '../components/ErrorState'
+import FeedbackBar from '../components/FeedbackBar'
 import Modal from '../components/Modal'
 import ApplyLadderModal from '../components/ApplyLadderModal'
 import PageHeader from '../components/PageHeader'
@@ -1102,6 +1103,18 @@ export default function ValuationPage() {
                             >
                               {stock === undefined ? '未在自选中，无法应用' : '应用到自选档位'}
                             </button>
+                            <FeedbackBar
+                              targetType="VALUATION"
+                              targetId={valuation.id}
+                              market={item.market}
+                              secid={item.secid}
+                              stockName={item.stockName}
+                              promptSnippet={
+                                valuation.weightedValue !== null
+                                  ? `加权估值 ${valuation.currency} ${valuation.weightedValue}`
+                                  : null
+                              }
+                            />
                           </div>
                         </div>
                       )}

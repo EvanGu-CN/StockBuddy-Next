@@ -6,6 +6,7 @@ import { useDefaultAiSource } from '../api/hooks'
 import type { AskCitation, AskErrorPayload, MessageView } from '../api/types'
 import { useConfirm } from '../components/ConfirmDialog'
 import ErrorState from '../components/ErrorState'
+import FeedbackBar from '../components/FeedbackBar'
 import MarkdownView, { type CitationMetaHint } from '../components/MarkdownView'
 import PageHeader from '../components/PageHeader'
 import { useToast } from '../components/Toast'
@@ -652,6 +653,18 @@ export default function AskDypPage() {
                         >
                           转存成果库
                         </button>
+                        <FeedbackBar
+                          targetType="ASK_DYP"
+                          targetId={item.id}
+                          market={context?.contextMarket ?? null}
+                          secid={context?.contextSecid ?? null}
+                          stockName={matchedContextStock?.name ?? null}
+                          promptSnippet={
+                            idx > 0 && messages[idx - 1]?.role === 'USER'
+                              ? messages[idx - 1].contentMd
+                              : null
+                          }
+                        />
                         {matchedContextStock !== null && (
                           <Link
                             to={`/valuation?stocks=${matchedContextStock.id}`}

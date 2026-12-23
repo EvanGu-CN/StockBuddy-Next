@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api/client'
-import type { EvalCase, EvalRun } from '../../api/types'
+import type { EvalCase, EvalRun, FeedbackItem } from '../../api/types'
 import { errorText } from '../../lib/errors'
 import echarts from '../../lib/echarts'
 import { EMPTY, formatDateTime, formatNumber } from '../../lib/format'
@@ -306,6 +306,52 @@ export default function EvalPanel() {
   const [evalMode, setEvalMode] = useState<'DRY_RUN' | 'LIVE'>('DRY_RUN')
   const [selectedRun, setSelectedRun] = useState<EvalRun | null>(null)
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OK' | 'DEGRADED_TEXT_ONLY' | 'FAILED'>('ALL')
+  const [feedbackFilter, setFeedbackFilter] = useState<'DOWN' | 'ALL'>('DOWN')
+
+  const feedbackQuery = useQuery({
+    queryKey: ['feedback', feedbackFilter],
+    queryFn: () => api.feedback.list(feedbackFilter === 'DOWN' ? { rating: 'DOWN' } : undefined),
+  })
+
+  const promoteMutation = useMutation({
+    mutationFn: (id: number) => api.feedback.promoteEval(id),
+    onSuccess: () => {
+      toast.success('已转为 Eval Badcase 用例（badcase-pool）')
+      void queryClient.invalidateQueries({ queryKey: ['feedback'] })
+      void queryClient.invalidateQueries({ queryKey: ['eval-runs'] })
+    },
+    onError: (err) => toast.error(errorText(err, '转为 Eval 用例失败')),
+  })
+
+  const handleExportBadcases = async () => {
+    try {
+      const payload = await api.feedback.exportEval()
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `badcase-eval-cases-${payload.count}.json`
+      anchor.click()
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${payload.count} 条 Badcase Eval 用例`)
+    } catch (err) {
+      toast.error(errorText(err, '导出失败'))
+    }
+  }
+
+  const reasonLabel = (tag: FeedbackItem['reasonTag']) => {
+    if (tag === 'NUMBER_ERROR') return '数字错误'
+    if (tag === 'MISSING_CITATION') return '引用缺失'
+    if (tag === 'OVER_CONSERVATIVE') return '过度保守'
+    if (tag === 'OTHER') return '其他'
+    return EMPTY
+  }
+
+  const targetTypeLabel = (t: FeedbackItem['targetType']) => {
+    if (t === 'VALUATION') return 'AI 估值'
+    if (t === 'RESEARCH') return '深度研报'
+    return '问段永平'
+  }
 
   const evalQuery = useQuery({
     queryKey: ['eval-runs'],
@@ -523,6 +569,132 @@ export default function EvalPanel() {
           )}
         </div>
       </Modal>
+
+      <div className="space-y-3 rounded-xl border border-line bg-surface/40 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-fg">线上反馈与 Badcase 回流</h3>
+            <p className="mt-0.5 text-[11px] text-fg-muted">
+              用户在估值、研报与问段永平中的点踩记录，可一键转为 <code className="font-mono">badcase-pool</code> Eval 用例或导出 JSON 回归集。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex overflow-hidden rounded-lg border border-line text-xs">
+              <button
+                type="button"
+                onClick={() => setFeedbackFilter('DOWN')}
+                className={`px-2.5 py-1 font-medium transition ${
+                  feedbackFilter === 'DOWN' ? 'bg-selected text-fg' : 'bg-panel text-fg-muted hover:text-fg'
+                }`}
+              >
+                仅 Badcase
+              </button>
+              <button
+                type="button"
+                onClick={() => setFeedbackFilter('ALL')}
+                className={`px-2.5 py-1 font-medium transition ${
+                  feedbackFilter === 'ALL' ? 'bg-selected text-fg' : 'bg-panel text-fg-muted hover:text-fg'
+                }`}
+              >
+                全部反馈
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost !min-h-[30px] !px-2.5 !py-1 !text-xs"
+              onClick={() => void handleExportBadcases()}
+            >
+              导出 Eval JSON
+            </button>
+          </div>
+        </div>
+
+        {feedbackQuery.data !== undefined && (
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className="num pill bg-panel text-fg">总反馈 {feedbackQuery.data.totalCount}</span>
+            <span className="num pill bg-success/15 text-success">好评 {feedbackQuery.data.upCount}</span>
+            <span className="num pill bg-danger/15 text-danger">Badcase {feedbackQuery.data.downCount}</span>
+            <span className="num pill bg-info/15 text-info">已回流 Eval {feedbackQuery.data.promotedCount}</span>
+          </div>
+        )}
+
+        <div className="overflow-x-auto rounded-xl border border-line bg-panel">
+          <table className="w-full min-w-[700px] text-center text-xs">
+            <thead className="border-b border-line bg-surface text-[11px] text-fg-muted">
+              <tr>
+                <th className="px-2.5 py-2 text-left">类型</th>
+                <th className="px-2.5 py-2 text-left">标的</th>
+                <th className="px-2 py-2">评价 / 原因</th>
+                <th className="px-2.5 py-2 text-left">备注</th>
+                <th className="px-2 py-2">状态</th>
+                <th className="px-2.5 py-2">操作</th>
+              </tr>
+            </thead>
+            <tbody className="text-fg">
+              {(feedbackQuery.data?.items ?? []).map((item) => {
+                const canPromote =
+                  item.rating === 'DOWN' &&
+                  item.market !== null &&
+                  item.secid !== null &&
+                  item.status !== 'PROMOTED_EVAL'
+                return (
+                  <tr key={item.id} className="table-row">
+                    <td className="px-2.5 py-2 text-left font-medium">{targetTypeLabel(item.targetType)}</td>
+                    <td className="px-2.5 py-2 text-left">
+                      {item.secid !== null ? (
+                        <span>
+                          {item.stockName ?? item.secid}{' '}
+                          <span className="num text-[11px] text-fg-muted">{displayStockCode(item.secid)}</span>
+                        </span>
+                      ) : (
+                        <span className="text-fg-muted">自由问答</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2">
+                      {item.rating === 'UP' ? (
+                        <span className="pill bg-success/15 text-success">👍 好评</span>
+                      ) : (
+                        <span className="pill bg-danger/15 text-danger">👎 {reasonLabel(item.reasonTag)}</span>
+                      )}
+                    </td>
+                    <td className="max-w-[220px] truncate px-2.5 py-2 text-left text-fg-muted" title={item.comment ?? undefined}>
+                      {item.comment ?? EMPTY}
+                    </td>
+                    <td className="px-2 py-2">
+                      {item.status === 'PROMOTED_EVAL' ? (
+                        <span className="num pill bg-info/15 text-info">已转 #{item.evalCaseId ?? EMPTY}</span>
+                      ) : (
+                        <span className="pill bg-surface text-fg-muted">待处理</span>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-2">
+                      {canPromote ? (
+                        <button
+                          type="button"
+                          disabled={promoteMutation.isPending}
+                          className="btn-ghost !min-h-[26px] !px-2 !py-0.5 !text-[11px] text-ai"
+                          onClick={() => promoteMutation.mutate(item.id)}
+                        >
+                          转为 Eval 用例
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-fg-subtle">{EMPTY}</span>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+              {!feedbackQuery.isLoading && (feedbackQuery.data?.items.length ?? 0) === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-xs text-fg-muted">
+                    暂无反馈记录。在估值、深度研报或问段永平结果处点击 👎 即可沉淀 Badcase。
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </section>
   )
 }
